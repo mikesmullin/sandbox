@@ -55,6 +55,34 @@ if [ "$RUNNER" != "container" ] && [ "$ARCH" != "$HOST_ARCH" ]; then
   fi
 fi
 
+CFG="$HERE/../config.yaml"
+VIEWER_HOST=""
+if [ -f "$CFG" ]; then
+  VIEWER_HOST="$(python3 - "$CFG" <<'PY'
+import re, sys
+try:
+    text = open(sys.argv[1]).read()
+except OSError:
+    sys.exit(0)
+m = re.search(r'(?ms)^viewer:[ \t]*\r?\n((?:[ \t]+[^\n]*(?:\r?\n|$))+)', text)
+if m:
+    for line in m.group(1).splitlines():
+        hm = re.match(r'\s*host:\s*(.+?)\s*$', line)
+        if hm:
+            val = hm.group(1).strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            if val and val != 'null':
+                print(val)
+            break
+PY
+)"
+fi
+CSP_ORIGINS="http://127.0.0.1:* http://localhost:*"
+if [ -n "$VIEWER_HOST" ]; then
+  CSP_ORIGINS="$CSP_ORIGINS http://${VIEWER_HOST}:*"
+fi
+
 OUT="$(mktemp -d /tmp/cua-build.XXXXXX)"
 REG="${HOME:-/tmp}/cua-registry/$RUNNER-$ARCH"
 mkdir -p "$REG"
@@ -94,8 +122,17 @@ if ! grep -q "frame-ancestors 'none'" "\$CSP_SRC"; then
   echo "ERROR: viewer CSP anchor not found in \$CSP_SRC (upstream moved it?)" >&2
   exit 1
 fi
-sed -i "s|frame-ancestors 'none'|frame-ancestors 'self' http://127.0.0.1:* http://localhost:*|" "\$CSP_SRC"
-echo "  patched viewer CSP: frame-ancestors -> loopback origins"
+sed -i "s|frame-ancestors 'none'|frame-ancestors 'self' $CSP_ORIGINS|" "\$CSP_SRC"
+echo "  patched viewer CSP: frame-ancestors -> $CSP_ORIGINS"
+
+VIEWER_JS=/work-out/libs/cua/crates/cua-spacesd-html5/assets/viewer.js
+if ! grep -q '\[Ge\.PNG\]' "\$VIEWER_JS"; then
+  echo "ERROR: viewer codec fallback anchor not found in \$VIEWER_JS" >&2
+  exit 1
+fi
+sed -i 's|\[Ge\.PNG\]|[Ge.PNG,Ge.BGRA]|' "\$VIEWER_JS"
+grep -q '\[Ge\.PNG,Ge\.BGRA\]' "\$VIEWER_JS" || { echo "ERROR: viewer codec fallback patch failed" >&2; exit 1; }
+echo "  patched viewer codecs: no-WebCodecs fallback -> PNG, BGRA"
 
 SD=/work-out/libs/cua-spacesd/crates/cua-spacesd
 sed -i 's|if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("musl") {|if false { // patched: this sandbox builds musl WITH the desktop|' "\$SD/build.rs"

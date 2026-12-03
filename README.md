@@ -128,6 +128,58 @@ podman build -t alpine-sandbox:headless -f desktop/Containerfile.headless deskto
 
 `SANDBOX_IMAGE` and `SANDBOX_IMAGE_HEADLESS` override the two tags.
 
+## The viewer plane on the LAN
+
+The control plane stays loopback (`HOST`, default `127.0.0.1:3000`) and every
+sandbox port is published on `127.0.0.1` only. To watch a sandbox desktop from
+another device, `config.yaml` names one LAN address for the viewer plane:
+
+```yaml
+viewer:
+  host: "10.1.10.49"   # what LAN clients are told to dial
+  port: 3100           # the viewer listener
+  fps: 15              # optional cap (default 15)
+```
+
+sbox-b then serves the viewer on **two listeners**:
+
+| client | URL | why |
+|---|---|---|
+| same machine | `http://127.0.0.1:3100/s/<sandbox>/viewer/…` | loopback is already a secure context |
+| LAN | `https://<host>:3100/s/<sandbox>/viewer/…` | HTTPS is a secure context |
+
+The scheme matters: **WebCodecs is secure-context-only**. On a plain
+`http://<lan-ip>` page `VideoDecoder` does not exist, the viewer falls back to
+PNG frames, and the sandbox offers H.264/BGRA only — the session dies with
+`no acceptable codec`. Loopback and HTTPS both keep WebCodecs. The LAN
+certificate is self-signed, generated once into `.viewer-tls/` (gitignored);
+a browser must accept it once per device.
+
+Which listener a client gets is decided by the caller's **origin**, passed as
+`?origin=…` on `GET /api/containers/:id/viewer` (the chat UI sends its own
+`window.location.origin`). A loopback origin gets the loopback URL, anything
+else the HTTPS one.
+
+The proxy forwards exactly the viewer's own surface to that sandbox's
+loopback port:
+
+- `/viewer` and `/viewer/*` (the page and its assets), `/files`, `/media`
+  (video and keyboard/mouse ride this WebSocket);
+- `StreamService` (`OpenMedia`, `ListTargets`, `SetPreferences`),
+  `ComputerService` (`Get`/`SetClipboard`), `PresenceService` (`Join`,
+  `Leave`), `SystemService.GetCapabilities` and `FilesystemService`.
+
+Everything else is refused with 403 — in particular `/mcp`, `ProcessService`,
+`DriverService`, `SystemService.Init`, the tunnel/hotspot/spawn/volume
+sockets — so agent tool calls remain loopback-only even though the desktop is
+reachable from the LAN. The page needs a viewer ticket (minted per load) for
+every call; without `viewer.host` the URL stays loopback HTTP as before.
+
+The viewer page's CSP allows the configured origin as a frame ancestor
+(`desktop/build-spacesd.sh` reads the same `viewer.host`), so the chat UI can
+iframe it. Sandboxes created before an image rebuild keep the old CSP and stay
+loopback-only until recreated.
+
 ## Exposing it to the network
 
 `sbox-lan` is the gateway: it publishes **exactly `POST /mcp`** and nothing
@@ -229,7 +281,8 @@ publishes to `127.0.0.1` only, and rootless podman gives the container no
 host-visible address at all (the wall shows `-`). Everything — the viewer,
 the agent planes, the readiness probe — goes through a published port on
 loopback. Code that reaches for a container IP is code that will not survive
-the next engine.
+the next engine. Cross-device viewing does not change that: sbox-b's viewer
+plane proxies to loopback rather than publishing anything wider.
 
 ## Gotchas
 
