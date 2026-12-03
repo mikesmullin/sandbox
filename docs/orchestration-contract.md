@@ -84,7 +84,11 @@ Request body (all fields optional; empty body = bare sandbox):
 - `volumes[]` — TYPED (see Volumes semantics below): `type: 'volume'`
   (default) needs `name` + `mount`; `type: 'bind'` needs `path` (absolute
   host path) + `mount`. `mode` is `ro` | `rw`, default `rw`, for both.
-- `resources.cpus` — integer 1–32 (default 4); `resources.memory` —
+- `resources.cpus` — integer 0–32 (default 4); `0` means no quota
+  (`podman -c 0` → `cpu.max = max`), 1–32 sets a CFS quota. A container
+  whose quota is exhausted is frozen for the rest of the 100 ms period, which
+  is what stutters the in-guest PipeWire graph (audio drops out while the
+  30 fps video capture does not notice). `resources.memory` —
   `"2048M"`/`"2G"` style, max 64G (default `2048M`).
 
 ```bash
@@ -328,7 +332,7 @@ fixes requests in a single round-trip.
   duplicate attachments regardless of kind. Duplicate `name`s stay a
   volume-only rule (binds have no name).
 - **The evidence hand-off use case (idea #22 / RCA-1, for the
-  scr-rca-hourly v2 layout):** a HOST stage (e.g. `collect`) writes its
+  gamenet-rca-hourly v2 layout):** a HOST stage (e.g. `collect`) writes its
   evidence directory; the following agent-stage sandbox mounts it
   READ-ONLY: `volumes: [{ "type": "bind", "path":
   "/abs/run/evidence", "mount": "/evidence", "mode": "ro" }]`. The guest
@@ -416,7 +420,7 @@ POST /api/orchestration/sandboxes
     "system": "ajcs",
     "kind": "run",
     "id": "54",
-    "label": "scr-smoke #2",
+    "label": "gamenet-smoke #2",
     "url": "http://127.0.0.1:8483/runs/54"
   }
 }

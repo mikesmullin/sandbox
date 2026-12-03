@@ -2,7 +2,7 @@
 
 import { constants } from 'node:fs';
 import { createWriteStream } from 'node:fs';
-import { access, mkdir, open as fsOpen, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, open as fsOpen, readFile, readdir, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { constants as osConstants, homedir } from 'node:os';
@@ -20,6 +20,9 @@ const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000; // 2147483.647
 const MAX_LINES = 2000;
 const MAX_BYTES = 50 * 1024;
 const STRUCTURED_OUTPUT_MAX_BYTES = 1024 * 1024;
+
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 1568;
 
 const PARSE_ERROR = -32700;
 const INVALID_REQUEST = -32600;
@@ -163,6 +166,127 @@ function detectImageMimeType(buffer) {
   if (buffer.subarray(0, 4).toString('latin1') === 'RIFF' && buffer.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   if (buffer.subarray(0, 2).toString('latin1') === 'BM') return 'image/bmp';
   return null;
+}
+
+function imageDimensions(buffer, mimeType) {
+  try {
+    if (mimeType === 'image/png' && buffer.length >= 24) {
+      return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+    }
+    if (mimeType === 'image/gif' && buffer.length >= 10) {
+      return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) };
+    }
+    if (mimeType === 'image/bmp' && buffer.length >= 26) {
+      return { width: buffer.readInt32LE(18), height: Math.abs(buffer.readInt32LE(22)) };
+    }
+    if (mimeType === 'image/webp' && buffer.length >= 30) {
+      const kind = buffer.subarray(12, 16).toString('latin1');
+      if (kind === 'VP8X') return { width: 1 + buffer.readUIntLE(24, 3), height: 1 + buffer.readUIntLE(27, 3) };
+      if (kind === 'VP8 ') return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff };
+      if (kind === 'VP8L') {
+        const bits = buffer.readUInt32LE(21);
+        return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >> 14) & 0x3fff) };
+      }
+    }
+    if (mimeType === 'image/jpeg') {
+      let offset = 2;
+      while (offset + 9 < buffer.length) {
+        if (buffer[offset] !== 0xff) { offset++; continue; }
+        const marker = buffer[offset + 1];
+        const length = buffer.readUInt16BE(offset + 2);
+        const isFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+        if (isFrame) return { height: buffer.readUInt16BE(offset + 5), width: buffer.readUInt16BE(offset + 7) };
+        offset += 2 + length;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+
+function describeImage(path, mimeType, size, dims) {
+  const shape = dims && dims.width > 0 && dims.height > 0 ? `${dims.width}×${dims.height} ` : '';
+  const kind = (mimeType || 'image').replace('image/', '').toUpperCase();
+  return `${shape}${kind} image, ${formatSize(size)}: ${path}`;
+}
+
+
+async function shrinkImage(sourcePath, mimeType) {
+  const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
+  const target = join(process.env.EXECD_TMPDIR || '/tmp', `execd-img-${randomBytes(6).toString('hex')}.${ext}`);
+  const args = ['-hide_banner', '-loglevel', 'error', '-y', '-i', sourcePath,
+    '-vf', `scale='min(${MAX_IMAGE_DIMENSION},iw)':'min(${MAX_IMAGE_DIMENSION},ih)':force_original_aspect_ratio=decrease`,
+    '-frames:v', '1', target];
+  const ok = await new Promise((done) => {
+    let child;
+    try {
+      child = spawn('ffmpeg', args, { stdio: 'ignore' });
+    } catch {
+      done(false);
+      return;
+    }
+    child.on('error', () => done(false));
+    child.on('close', (code) => done(code === 0));
+  });
+  if (!ok) return null;
+  try {
+    return { buffer: await readFile(target), mimeType };
+  } catch {
+    return null;
+  } finally {
+    await unlink(target).catch(() => {});
+  }
+}
+
+
+function attachedImage(absolutePath, bytes, mimeType, dims, shrunk) {
+  const note = shrunk
+    ? ` — downscaled for the model (original ${shrunk.width ? `${shrunk.width}×${shrunk.height}, ` : ''}${formatSize(shrunk.bytes)})`
+    : '';
+  return {
+    isError: false,
+    text: `${describeImage(absolutePath, mimeType, bytes.length, dims)}${note}`,
+    structured: {
+      path: absolutePath, total_lines: 0, truncated: false, size_bytes: bytes.length,
+      mime_type: mimeType, image: true, width: dims?.width ?? null, height: dims?.height ?? null,
+      attached: true,
+    },
+    extraContent: [{ type: 'image', data: bytes.toString('base64'), mimeType }],
+  };
+}
+
+
+function refusedImage(absolutePath, buffer, mimeType, dims) {
+  return {
+    isError: false,
+    text: `${describeImage(absolutePath, mimeType, buffer.length, dims)} — too large to attach to the model `
+      + `(${formatSize(MAX_IMAGE_BYTES)} limit). Shrink it first, then read it again; with ffmpeg: `
+      + `bash "ffmpeg -y -i '${absolutePath}' -vf scale='min(${MAX_IMAGE_DIMENSION},iw)':-1 /tmp/small.png"`,
+    structured: {
+      path: absolutePath, total_lines: 0, truncated: false, size_bytes: buffer.length,
+      mime_type: mimeType, image: true, width: dims?.width ?? null, height: dims?.height ?? null,
+      attached: false,
+    },
+  };
+}
+
+
+async function imageReadResult(absolutePath, buffer, mimeType) {
+  const dims = imageDimensions(buffer, mimeType);
+  const overBytes = buffer.length > MAX_IMAGE_BYTES;
+  const overDims = Boolean(dims && (dims.width > MAX_IMAGE_DIMENSION * 2 || dims.height > MAX_IMAGE_DIMENSION * 2));
+  if (overBytes || overDims) {
+    const scaled = await shrinkImage(absolutePath, mimeType);
+    if (scaled && scaled.buffer.length <= MAX_IMAGE_BYTES && (overBytes || scaled.buffer.length < buffer.length)) {
+      const shrunk = { bytes: buffer.length, width: dims?.width, height: dims?.height };
+      return attachedImage(absolutePath, scaled.buffer, scaled.mimeType,
+        imageDimensions(scaled.buffer, scaled.mimeType), shrunk);
+    }
+  }
+  if (overBytes) return refusedImage(absolutePath, buffer, mimeType, dims);
+  return attachedImage(absolutePath, buffer, mimeType, dims, null);
 }
 
 
@@ -565,9 +689,10 @@ async function runBash(args, trackChild) {
 
 const READ_TOOL = {
   name: 'read',
-  description: 'Read the contents of a file. Supports text files; images are detected but not previewed '
-    + 'by execd read v0. Output is truncated to 2000 lines or 50KB (whichever is hit first). '
-    + 'Use offset/limit for large files. When you need the full file, continue with offset until complete.',
+  description: 'Read the contents of a file. Text is returned as text, truncated to 2000 lines or 50KB '
+    + '(whichever is hit first) — use offset/limit for large files, and continue with offset until complete. '
+    + 'Images (png, jpeg, webp, gif, bmp) are attached to the model as picture content, downscaled to 1568px '
+    + 'when larger; offset/limit do not apply to them.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -589,12 +714,7 @@ async function runRead(args) {
     const size = buffer.length;
     const mimeType = detectImageMimeType(buffer);
     if (mimeType) {
-      return {
-        isError: false,
-        text: `Read image file [${mimeType}] — binary image preview not supported by execd read v0 `
-          + `(${size} bytes). Use bash (e.g. base64/file) if you need its bytes.`,
-        structured: { path: absolutePath, total_lines: 0, truncated: false, size_bytes: size },
-      };
+      return await imageReadResult(absolutePath, buffer, mimeType);
     }
     const textContent = buffer.toString('utf-8');
     const allLines = textContent.split('\n');

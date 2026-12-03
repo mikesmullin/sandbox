@@ -325,15 +325,15 @@ fn check_resources(body: &Map<String, Value>, problems: &mut Vec<String>) -> (Op
         None | Some(Value::Null) => None,
         Some(v) => match v.as_u64() {
             Some(n) if v.is_i64() || v.is_u64() => {
-                if !(1..=32).contains(&n) {
-                    problems.push("resources.cpus must be an integer between 1 and 32".into());
+                if n > 32 {
+                    problems.push("resources.cpus must be 0 (unlimited) or an integer between 1 and 32".into());
                     None
                 } else {
                     Some(n)
                 }
             }
             _ => {
-                problems.push("resources.cpus must be an integer between 1 and 32".into());
+                problems.push("resources.cpus must be 0 (unlimited) or an integer between 1 and 32".into());
                 None
             }
         },

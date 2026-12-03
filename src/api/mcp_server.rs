@@ -222,7 +222,8 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "read",
-            "description": "Read a file inside the active sandbox.",
+            "description": "Read a file inside the active sandbox. Text comes back as text; images come back \
+                as a picture the model can see (downscaled when large).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

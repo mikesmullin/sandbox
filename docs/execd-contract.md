@@ -137,13 +137,26 @@ a trailing newline counts ("a\nb\n" → 3 lines).
     `[Line N is <size>, exceeds 50.0KB limit. Use bash: sed -n 'Np' <original path arg> | head -c 51200]`
   - user `limit` stopped early with more content:
     `\n\n[<remaining> more lines in file. Use offset=N to continue.]`
-- **Images (v0: NO processing)**: magic-byte detection only — png
+- **Images**: magic-byte detection — png
 `\x89PNG`, jpeg `\xFF\xD8\xFF`, gif `GIF87a`/`GIF89a`, webp
 `RIFF....WEBP`, bmp `BM` prefix (pi's fuller BMP/IHDR validation is
 v0-skipped; a TEXT file beginning "BM" is misdetected — documented cost).
-Result is `isError: false` with text
-`Read image file [<mime>] — binary image preview not supported by execd read v0 (<size> bytes). Use bash (e.g. base64/file) if you need its bytes.`
-and structuredContent `{ path, total_lines: 0, truncated: false, size_bytes }`.
+The file goes back as an MCP image content block the model can see:
+
+```
+result.content: [ { type: "image", data: <base64>, mimeType },
+                 { type: "text",  text: "<w>×<h> <MIME> image, <size>: <path>" } ]
+result.structuredContent: { path, total_lines: 0, truncated: false, size_bytes,
+                            mime_type, image: true, width, height, attached }
+```
+
+Dimensions are parsed from the header (png IHDR, jpeg SOF, gif, webp VP8/VP8L/VP8X,
+bmp). When the file exceeds **4 MiB** or twice **1568px** on a side, it is
+re-encoded with `ffmpeg` to fit 1568px (the text then reads
+`… — downscaled for the model (original <w>×<h>, <size>)`). If shrinking is
+impossible (no `ffmpeg`, undecodable) and the bytes are over the limit, the
+block is omitted, `attached: false`, and the text says how to shrink it. `offset`
+and `limit` do not apply to images.
 
 ### `write`
 
@@ -318,6 +331,16 @@ overwritten — `demo.mp4` becomes `demo-1.mp4`. Flow: show the agent cursor
 -c:a aac <scratch>/narration.m4a` (child_process, detached=false, pid
 recorded). Returns `{ id, path, tabId, createdAt }`.
 
+**Re-entrant**: if a recording is already in progress, the previous one is
+finalized first (stopped + saved to its reserved path, through the same
+finalize path as `browser_recording_stop`) and the new recording starts
+immediately. The result carries the outcome of that prior stop —
+`stoppedPrevious: { id, ok, path, note }` in the structured content (omitted
+when nothing was in progress) and a ` — previous recording <id> stopped at
+<path>` / ` — previous recording <id> could NOT be finalized (<note>)`
+suffix in the text — whether the start succeeds or fails. A `path`/argument
+error aborts BEFORE the prior recording is touched.
+
 #### `browser_recording_stop` {}
 
 spacesd `stop_recording` → `structuredContent.last_video_path`; SIGINT the
@@ -348,15 +371,29 @@ failure fall back to `xdotool windowmaximize <windowId>` (and report the
 fallback). Whole-window state, not tab state. Returns the window bounds after
 (`list_windows` filtered to the id) + `{ method:"f11"|"windowmaximize", windowId, bounds }`.
 
-#### `browser_narrate` { text, voice? }
+#### `browser_narrate` { text, voice?, blocking? }
 
-Spawns the in-image thin client `/usr/local/bin/voice say [--voice <voice>] <text>`
-(env `VOICE_TTS_URL` is its endpoint) and **waits for it to exit** — the
-client blocks on playback, so narration is sequenced (text in, sound in,
-done). Returns `{ spoken:true, voice, text }`; on client failure (missing
-binary, fetch/playback error) returns `isError` with the client's stderr.
-When recording, narration is captured through the sandbox pulse monitor into
-the mp4 (see `browser_recording_start`).
+Spawns the in-image thin client `/usr/local/bin/voice say [--voice <voice>] [--async] <text>`
+(env `VOICE_TTS_URL` is its endpoint).
+
+- `blocking` (default `false`) — non-blocking (default): the audio plays in
+  the background; the call returns as soon as the client hands the wav to
+  `paplay`, never waiting on playback, and the response includes the total
+  duration of the returned audio — `duration_seconds` in the structured
+  content, `(audio Ns)` in the text — so the caller can sequence the next
+  step past the end of the narration. `blocking:true` waits for playback to
+  finish first (text in, sound in, done).
+- Returns `{ spoken:true, voice, text }` plus `duration_seconds` (the total
+  duration of the returned audio) whenever the client reports one — i.e. the
+  fetched wav parsed; on client failure (missing binary, fetch/playback
+  error) returns `isError` with the client's stderr.
+- In non-blocking mode a `paplay` failure (missing client, playback error)
+  is not reported — the caller sees the duration and a success result;
+  only the blocking mode surfaces playback errors.
+- When recording, narration is captured through the sandbox pulse monitor
+  into the mp4 (see `browser_recording_start`) — non-blocking narration is
+  just as capturable, just unsequenced; use the returned duration (or
+  `blocking:true`) before the recording stop.
 
 ### Guest-path semantics
 

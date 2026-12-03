@@ -29,8 +29,8 @@ static void usage(FILE *out)
 {
 
     fprintf(out,
-        "Usage: voice say [--voice NAME] [--url URL] [--dry-run] TEXT...\n"
-        "       voice [--voice NAME] [--url URL] [--dry-run] TEXT...\n"
+        "Usage: voice say [--voice NAME] [--url URL] [--async] [--dry-run] TEXT...\n"
+        "       voice [--voice NAME] [--url URL] [--async] [--dry-run] TEXT...\n"
         "       voice --help\n"
         "\n"
         "Fetch synthesized speech from the TTS HTTP API and play it via paplay.\n"
@@ -39,9 +39,13 @@ static void usage(FILE *out)
         "Options:\n"
         "  --voice NAME   voice name (default: the server's own default preset)\n"
         "  --url URL      TTS endpoint (default: $VOICE_TTS_URL, else %s)\n"
+        "  --async        play the audio in the background and exit immediately\n"
         "  --dry-run      fetch and write the wav to voice-out.wav in the CWD\n"
         "                 and print its size; do NOT play it\n"
         "  -h, --help     show this help\n"
+        "\n"
+        "In normal mode (no --dry-run) the total duration of the audio is\n"
+        "printed to stdout as duration_seconds=N before exiting.\n"
         "\n"
         "Environment:\n"
         "  VOICE_TTS_URL    default TTS endpoint (overridden by --url)\n"
@@ -381,6 +385,34 @@ static int fetch(const char *url, const uint8_t *body, size_t body_len,
 }
 
 
+static uint32_t le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static double wav_duration_seconds(const uint8_t *wav, size_t wav_len)
+{
+    if (wav_len < 12) return -1.0;
+    if (memcmp(wav, "RIFF", 4) != 0 || memcmp(wav + 8, "WAVE", 4) != 0) return -1.0;
+    size_t off = 12;
+    long data_size = -1;
+    uint32_t byte_rate = 0;
+    while (off + 8 <= wav_len) {
+        const char *id = (const char *)wav + off;
+        uint32_t chunk_size = le32(wav + off + 4);
+        if ((size_t)chunk_size > wav_len - off - 8) return -1.0;
+        if (memcmp(id, "fmt ", 4) == 0) {
+            if (chunk_size >= 12) byte_rate = le32(wav + off + 8 + 8);
+        } else if (memcmp(id, "data", 4) == 0) {
+            data_size = (long)chunk_size;
+            break;
+        }
+        off += 8 + chunk_size + (chunk_size & 1u);
+    }
+    if (data_size < 0 || byte_rate == 0) return -1.0;
+    return (double)data_size / (double)byte_rate;
+}
+
 static int write_all(int fd, const uint8_t *buf, size_t len)
 {
     size_t off = 0;
@@ -406,6 +438,7 @@ int main(int argc, char **argv)
     if (!url || !*url) url = DEFAULT_URL;
     if (voice && !*voice) voice = NULL;
     int dry_run = 0;
+    int async_play = 0;
 
 
     size_t text_cap = 4096;
@@ -422,6 +455,7 @@ int main(int argc, char **argv)
             return 0;
         }
         if (strcmp(a, "--dry-run") == 0) { dry_run = 1; i++; continue; }
+        if (strcmp(a, "--async") == 0) { async_play = 1; i++; continue; }
         if (strcmp(a, "--voice") == 0) {
             if (i + 1 >= argc) usage_err("--voice requires a value");
             voice = argv[i + 1];
@@ -515,6 +549,8 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    double dur = wav_duration_seconds(wav, wav_len);
+
     char tmp_path[256];
     snprintf(tmp_path, sizeof(tmp_path), "/tmp/voice-say-%d.wav", getpid());
     int tf = open(tmp_path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
@@ -533,6 +569,47 @@ int main(int argc, char **argv)
     close(tf);
     free(wav);
 
+    if (dur >= 0.0) {
+        printf("duration_seconds=%.2f\n", dur);
+        fflush(stdout);
+    }
+
+    if (async_play) {
+        pid_t reaper = fork();
+        if (reaper < 0) {
+            fprintf(stderr, "voice: fork failed\n");
+            unlink(tmp_path);
+            return 1;
+        }
+        if (reaper == 0) {
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                dup2(devnull, 1);
+                dup2(devnull, 2);
+                if (devnull > 2) close(devnull);
+            }
+            pid_t pid = fork();
+            if (pid < 0) {
+                fprintf(stderr, "voice: fork failed\n");
+                _exit(1);
+            }
+            if (pid == 0) {
+                signal(SIGPIPE, SIG_IGN);
+                execlp("paplay", "paplay", tmp_path, (char *)NULL);
+                const char *msg = "voice: paplay: command not found\n";
+                (void)!write(2, msg, strlen(msg));
+                _exit(127);
+            }
+            int st = 0;
+            while (waitpid(pid, &st, 0) < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            unlink(tmp_path);
+            _exit(0);
+        }
+        return 0;
+    }
 
     pid_t pid = fork();
     if (pid < 0) {

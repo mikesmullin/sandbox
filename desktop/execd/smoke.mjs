@@ -126,6 +126,9 @@ async function gatedStdioProbe() {
     send(JSON.stringify({ jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name: 'browser_act', arguments: { action: 'teleport' } } }));
     const err = JSON.parse(await nextLine());
     ok('gated validation → -32602', err?.error?.code === -32602, JSON.stringify(err));
+    send(JSON.stringify({ jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name: 'browser_narrate', arguments: { text: 'hi', blocking: 'yes' } } }));
+    const nErr = JSON.parse(await nextLine());
+    ok('gated narrate validation → -32602', nErr?.error?.code === -32602, JSON.stringify(nErr));
   } finally {
     child.stdin.end();
     child.kill('SIGKILL');
