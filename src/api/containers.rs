@@ -234,6 +234,10 @@ pub async fn create_container(opts: &Value) -> Result<Created, String> {
 
     let argv: Vec<String> = vec![
         "create".into(),
+        "--userns".into(),
+        "keep-id".into(),
+        "--user".into(),
+        "0".into(),
         "-p".into(),
         format!("{mcp_port}:{GUEST_MCP_PORT}"),
         "-p".into(),

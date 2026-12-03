@@ -213,6 +213,14 @@ What the podman/docker arm actually does:
 `create`, `start`, `stop`, `rm`, `exec` and `volume create` are already
 compatible and pass through untouched.
 
+Sandboxes are created with `--userns=keep-id --user 0`: the host user is mapped
+to guest uid 1000 (`desktop`), so a bind-mounted checkout — and the shared
+`.git` it points at — belongs to the guest user and plain `git` inside the
+container writes files the host user still owns. The container process itself
+stays uid 0 (a subordinate id) so the entrypoint can still prepare `/run`,
+dbus and the like; `sudo` inside a sandbox therefore runs as *that* subordinate
+id, not as the host user, and must not be used for repo work.
+
 ### One portability rule worth knowing
 
 **A sandbox is reachable only on its published loopback ports.** Container

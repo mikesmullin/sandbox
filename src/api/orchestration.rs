@@ -547,7 +547,13 @@ async fn pipeline_body(id: &str) -> Result<(), PipelineError> {
         None => return Ok(()),
     };
 
-    let mut argv: Vec<String> = vec!["create".into()];
+    let mut argv: Vec<String> = vec![
+        "create".into(),
+        "--userns".into(),
+        "keep-id".into(),
+        "--user".into(),
+        "0".into(),
+    ];
     if record.kind.has_desktop() {
         argv.extend([
             "-p".into(),
