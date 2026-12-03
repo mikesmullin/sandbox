@@ -54,6 +54,11 @@ async fn main() {
         })
         .route("/api/", |req: Request| async move { api::handlers::handle(req).await });
 
+    if let (Some(viewer_host), Some(viewer_port)) = (config::viewer_host(), config::viewer_port()) {
+        println!("sbox-b  viewer plane: https://{viewer_host}:{viewer_port} (LAN) + http://127.0.0.1:{viewer_port} (local)");
+        let _ = api::viewer_proxy::spawn(&viewer_host, viewer_port).await;
+    }
+
     if let Err(e) = server.run(&host, port).await {
         eprintln!("sbox-b: {e}");
         std::process::exit(1);

@@ -11,3 +11,4 @@ pub mod orchestration_validate;
 pub mod orchestration_volumes;
 pub mod snapshots;
 pub mod spacesd;
+pub mod viewer_proxy;

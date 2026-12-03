@@ -1,1 +1,4 @@
 viewer:
+  host: "10.1.10.49"
+  port: 3100
+  ancestors: "http://uber.home:3020, http://10.1.10.49:3020"

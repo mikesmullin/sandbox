@@ -29,7 +29,12 @@ pub async fn handle(req: Request) -> Response {
         }
 
         ("GET", "containers", Some(id), Some("viewer")) => {
-            match containers::mint_viewer_url(id).await {
+            let origin = req
+                .query
+                .get("origin")
+                .cloned()
+                .unwrap_or_default();
+            match containers::mint_viewer_url(id, &origin).await {
                 Ok(url) => Response::ok(json!({ "url": url })),
                 Err(e) => Response::error(503, e),
             }

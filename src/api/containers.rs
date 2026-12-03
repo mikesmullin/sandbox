@@ -297,7 +297,7 @@ pub async fn delete_container(id_or_name: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn mint_viewer_url(id: &str) -> Result<String, String> {
+pub async fn mint_viewer_url(id: &str, origin: &str) -> Result<String, String> {
     let containers = get_container_list().await?;
     let found = containers
         .iter()
@@ -312,7 +312,61 @@ pub async fn mint_viewer_url(id: &str) -> Result<String, String> {
         .ok_or_else(|| format!("container unavailable: {id}"))? as u16;
 
     let ticket = spacesd::mint_viewer_ticket(port, &container_token(id), None).await?;
-    Ok(format!("http://127.0.0.1:{port}{}", ticket.viewer_path))
+    Ok(viewer_url(id, &ticket.viewer_path, origin))
+}
+
+fn origin_is_local(origin: &str) -> bool {
+    let host = origin
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(origin)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let host = match host.rsplit_once(':') {
+        Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => host,
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
+}
+
+fn viewer_url(id: &str, viewer_path: &str, origin: &str) -> String {
+    let (path, fragment) = match viewer_path.split_once('#') {
+        Some((path, fragment)) => (path, Some(fragment)),
+        None => (viewer_path, None),
+    };
+    let (scheme, host, port) = match (crate::config::viewer_host(), crate::config::viewer_port()) {
+        (Some(host), Some(port)) if !origin_is_local(origin) => ("https", host, port),
+        (_, Some(port)) => ("http", "127.0.0.1".to_string(), port),
+        _ => return format!("http://127.0.0.1:0{viewer_path}"),
+    };
+    let mut url = format!("{scheme}://{host}:{port}/s/{id}{path}");
+    if let Some(fps) = crate::config::viewer_fps() {
+        url.push_str(if path.contains('?') { "&" } else { "?" });
+        url.push_str(&format!("fps={fps}"));
+    }
+    if let Some(fragment) = fragment {
+        url.push('#');
+        url.push_str(fragment);
+    }
+    url
+}
+
+pub async fn viewer_path(id: &str) -> Result<String, String> {
+    let containers = get_container_list().await?;
+    let found = containers
+        .iter()
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(id));
+    let container = match found {
+        Some(c) if c.get("ready").and_then(Value::as_bool) == Some(true) => c,
+        _ => return Err(format!("container unavailable: {id}")),
+    };
+    let port = container
+        .get("mcpPort")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| format!("container unavailable: {id}"))? as u16;
+    let ticket = spacesd::mint_viewer_ticket(port, &container_token(id), None).await?;
+    Ok(ticket.viewer_path)
 }
 
 pub async fn capture_screen(record: &crate::api::orchestration_store::Record) -> Result<String, String> {

@@ -139,3 +139,46 @@ pub fn app_config() -> &'static Value {
         Err(_) => Value::Object(Map::new()),
     })
 }
+
+pub fn viewer_port() -> Option<u16> {
+    app_config()
+        .get("viewer")
+        .and_then(|v| v.get("port"))
+        .and_then(|p| p.as_u64())
+        .filter(|p| *p > 0 && *p < 65_536)
+        .map(|p| p as u16)
+}
+
+pub fn viewer_host() -> Option<String> {
+    app_config()
+        .get("viewer")
+        .and_then(|v| v.get("host"))
+        .and_then(|h| h.as_str())
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_string)
+}
+
+pub fn viewer_fps() -> Option<u16> {
+    app_config()
+        .get("viewer")
+        .and_then(|v| match v.get("fps") {
+            Some(Value::Null) | None => Some(15),
+            Some(fps) => fps.as_u64().filter(|f| *f > 0 && *f <= 120).map(|f| f as u16),
+        })
+}
+
+pub fn viewer_ancestors() -> Vec<String> {
+    app_config()
+        .get("viewer")
+        .and_then(|v| v.get("ancestors"))
+        .and_then(|a| a.as_str())
+        .map(|list| {
+            list.split([',', ' ', '\t'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
