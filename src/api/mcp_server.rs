@@ -3,7 +3,6 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::containers;
-use super::images::Kind;
 use super::journal;
 use super::mcp_driver;
 use super::orchestration;
@@ -481,6 +480,3 @@ fn require_record(id: &str) -> Result<Record, ToolError> {
         .ok_or_else(|| ToolError::Tool(format!("No such sandbox: {id}")))
 }
 
-pub fn kind_name(record: &Record) -> &'static str {
-    Kind::as_str(record.kind)
-}

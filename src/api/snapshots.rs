@@ -77,9 +77,3 @@ fn list_snapshots(container_id: &str) -> Vec<PathBuf> {
     files
 }
 
-pub fn thumb_url(container_id: &str) -> String {
-    format!(
-        "/api/snapshots/{}/thumb",
-        crate::http::server::percent_encode(container_id)
-    )
-}

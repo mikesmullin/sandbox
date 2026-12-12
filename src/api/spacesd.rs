@@ -7,7 +7,6 @@ const GRPC_WEB: &str = "application/grpc-web+proto";
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct ViewerTicket {
-    pub ticket: String,
     pub viewer_path: String,
 }
 
@@ -162,5 +161,5 @@ pub async fn mint_viewer_ticket(
     if ticket.is_empty() || viewer_path.is_empty() {
         return Err("spacesd CreateViewerTicket: malformed response".into());
     }
-    Ok(ViewerTicket { ticket, viewer_path })
+    Ok(ViewerTicket { viewer_path })
 }

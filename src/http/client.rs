@@ -198,16 +198,6 @@ async fn read_line(reader: &mut BufReader<TcpStream>) -> std::io::Result<String>
     Ok(String::from_utf8_lossy(&line).to_string())
 }
 
-pub fn with_query(path: &str, query: &HashMap<String, String>) -> String {
-    if query.is_empty() {
-        return path.to_string();
-    }
-    let pairs: Vec<String> = query
-        .iter()
-        .map(|(k, v)| format!("{}={}", super::server::percent_encode(k), super::server::percent_encode(v)))
-        .collect();
-    format!("{path}?{}", pairs.join("&"))
-}
 
 pub fn decode(s: &str) -> String {
     percent_decode(s)

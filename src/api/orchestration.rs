@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -881,13 +881,3 @@ pub async fn handle(req: Request) -> Response {
     }
 }
 
-pub async fn tracked_for_driver(id: &str) -> Option<Record> {
-    find_tracked(id).await
-}
-
-pub async fn record_is_serving(record: &Record) -> bool {
-    is_serving(record).await
-}
-
-#[allow(dead_code)]
-type _Unused = Arc<()>;

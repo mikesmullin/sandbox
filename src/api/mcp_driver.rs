@@ -167,7 +167,6 @@ impl Session {
 }
 
 struct Reply {
-    status: u16,
     message: Option<Value>,
 }
 
@@ -243,10 +242,7 @@ async fn post_rpc(session: &mut Session, message: &Value) -> Result<Reply, Upstr
 
     let text = res.text();
     if text.trim().is_empty() {
-        return Ok(Reply {
-            status: res.status,
-            message: None,
-        });
+        return Ok(Reply { message: None });
     }
     let reply = serde_json::from_str::<Value>(&text)
         .ok()
@@ -268,10 +264,7 @@ async fn post_rpc(session: &mut Session, message: &Value) -> Result<Reply, Upstr
             )));
         }
     }
-    Ok(Reply {
-        status: res.status,
-        message: Some(reply),
-    })
+    Ok(Reply { message: Some(reply) })
 }
 
 async fn handshake(session: &mut Session) -> Result<(), UpstreamError> {
