@@ -1,0 +1,1575 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sandbox documentation</title>
+<meta name="description" content="Run isolated shells and Linux desktops with Sandbox (sbox). Set up the sbox-a wall and sbox-b backend, connect an MCP client, and automate jobs with the orchestration API.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%20viewBox%3D%220%200%2036%2036%22%3E%3Cpath%20fill%3D%22%23405df3%22%20d%3D%22M16%201.6a4.4%204.4%200%200%201%204%200l12%206.1a3.7%203.7%200%200%201%202%203.3v14a3.7%203.7%200%200%201-2%203.3l-12%206.1a4.4%204.4%200%200%201-4%200L4%2028.3A3.7%203.7%200%200%201%202%2025V11a3.7%203.7%200%200%201%202-3.3Z%22/%3E%3Cpath%20fill%3D%22%237b98ff%22%20d%3D%22M16%201.6a4.4%204.4%200%200%201%204%200l12%206.1q.8.4%201.3%201.1L18%2016.6%202.7%208.8Q3.2%208.1%204%207.7Z%22/%3E%3Cpath%20fill%3D%22%232c42d7%22%20d%3D%22m18%2016.6%2015.3-7.8q.7.9.7%202.2v14a3.7%203.7%200%200%201-2%203.3l-12%206.1q-1%20.5-2%20.5Z%22/%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-linejoin%3D%22round%22%20stroke-linecap%3D%22round%22%20stroke-width%3D%222.2%22%20d%3D%22m3.8%209.4%2014.2%207.2%2014.2-7.2M18%2016.6v16.7%22/%3E%3Cpath%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-linejoin%3D%22round%22%20stroke-linecap%3D%22round%22%20stroke-width%3D%222.5%22%20d%3D%22m7.2%2016.7%203.5%205.2-3.5%201.8m4.9%202.3%202.1%201.1%22/%3E%3C/svg%3E">
+<script>
+try {
+  if (localStorage.getItem('sandbox.docs.theme') === 'light') document.documentElement.dataset.theme = 'light'
+} catch {}
+</script>
+<style>
+:root {
+  color-scheme: light;
+  --paper:#fff; --rail:#fafbfe; --soft:#f5f7fb; --wash:#edf2ff;
+  --ink:#141c32; --text:#39465e; --muted:#5d6b82; --line:#dfe5ef; --blue:#304fdf;
+  --purple:#7145dc; --lilac:#f3efff; --green:#098067; --mint:#e4f8f1;
+  --amber:#955409; --cream:#fff7e8; --shadow:#1324500a; --bar:68px; --side:262px;
+  --mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+[data-theme=dark] {
+  color-scheme:dark;
+  --paper:#10131b; --rail:#141822; --soft:#1b2130; --wash:#212c50;
+  --ink:#f3f5fc; --text:#c8cfde; --muted:#a1adc3; --line:#2c3649; --blue:#91acff;
+  --purple:#b698ff; --lilac:#2e2546; --green:#65dcbf; --mint:#173531;
+  --amber:#fec071; --cream:#392917; --shadow:#0002;
+}
+* { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--line) transparent }
+html { scroll-padding-top:calc(var(--bar) + 25px); -webkit-text-size-adjust:100% }
+body { margin:0; font:16px/1.72 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; background:var(--paper); color:var(--text); -webkit-font-smoothing:antialiased }
+a { color:var(--blue); text-underline-offset:.19em; text-decoration-thickness:1px }
+a:hover { text-decoration:none }
+button,input { font:inherit; color:inherit }
+button { padding:0; background:none; border:0; cursor:pointer }
+:focus-visible { outline:3px solid #6693ff; outline-offset:3px }
+[hidden] { display:none!important }
+::selection { background:#7395ff55 }
+.icon { display:inline-block; width:1.25em; height:1.25em; vertical-align:-.24em; flex:none; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+.skip { position:fixed; left:12px; top:-100px; background:var(--paper); padding:6px 12px; z-index:9 }
+.skip:focus { top:10px }
+header { position:sticky; top:0; background:var(--paper); z-index:4; border-bottom:1px solid var(--line) }
+.bar,.shell { width:min(100%,1550px); margin:auto; display:flex }
+.bar { height:calc(var(--bar) - 1px); align-items:center; padding:0 32px; gap:18px }
+.brand { display:flex; align-items:center; text-decoration:none; gap:10px; font-size:22px; letter-spacing:-.9px; color:var(--ink); font-weight:740 }
+.brand span { font-size:16px; font-weight:520; color:var(--muted); letter-spacing:-.3px; display:flex; align-items:center; gap:13px }
+.brand span:before { content:""; display:inline-block; width:1px; height:21px; background:var(--line); transform:skewX(-18deg); margin-left:5px }
+#find { margin-left:auto; display:flex; align-items:center; gap:9px; width:min(30vw,340px); font-size:14px; background:var(--rail); border:1px solid var(--line); border-radius:9px; padding:6px 10px 6px 12px; color:var(--muted) }
+#find:hover { border-color:var(--blue) }
+kbd { display:inline-block; font:500 .84em/1.5 var(--mono); border:1px solid var(--line); border-bottom-width:2px; border-radius:5px; padding:0 .4em; color:var(--text); background:var(--paper); white-space:nowrap }
+#find kbd { font:500 11px/1.8 system-ui,sans-serif; margin-left:auto; color:var(--muted); padding:0 6px }
+.square { display:grid; place-items:center; width:35px; height:35px; flex:none; border-radius:8px }
+.square:hover,.sidebar a:hover { background:var(--soft); color:var(--ink) }
+#menu,#dismiss,.shade { display:none }
+.sidebar { width:var(--side); flex:none; background:var(--rail); position:sticky; top:var(--bar); height:calc(100dvh - var(--bar)); overflow:auto; padding:29px 17px 50px; border-right:1px solid var(--line); align-self:flex-start }
+.group { margin:25px 11px 8px; color:var(--muted); font-size:11px; letter-spacing:1.25px; font-weight:680; text-transform:uppercase }
+.group:first-child { margin-top:0 }
+.sidebar a { font-size:14px; line-height:1.4; font-weight:475; display:flex; gap:11px; align-items:center; text-decoration:none; color:var(--text); padding:9px 11px; border-radius:7px; margin:1px 0 }
+.sidebar .icon { color:var(--muted); width:17px; height:17px }
+.sidebar a[aria-current] { color:var(--blue); font-weight:640; background:var(--wash) }
+.sidebar a[aria-current] .icon { color:inherit; stroke-width:2 }
+main { min-width:0; flex:1; padding:42px clamp(32px,5vw,86px) 64px; overflow-wrap:anywhere }
+main:focus { outline:none }
+.reading { max-width:1050px; margin:auto }
+.reading:has(#overview[hidden]) { display:grid; grid-template-columns:minmax(0,1fr) 186px; gap:0 clamp(30px,4vw,68px) }
+article { min-width:0 }
+article:not(#overview),#pager { max-width:770px; width:100%; margin-inline:auto }
+.crumbs { font-size:13px; display:flex; gap:10px; align-items:center; color:var(--muted); margin-bottom:23px }
+.crumbs a { text-decoration:none; display:flex; gap:6px; align-items:center }
+.crumbs .icon { width:15px }
+#outline { align-self:start; position:sticky; top:calc(var(--bar) + 41px); grid-area:1/2; max-height:calc(100dvh - var(--bar) - 60px); overflow:auto; font-size:13px; line-height:1.5 }
+#outline strong { display:block; margin-bottom:11px }
+#outline a { display:block; padding:6px 0 6px 14px; color:var(--muted); text-decoration:none; border-left:1px solid var(--line) }
+#outline a:is(:hover,[aria-current]) { color:var(--blue); border-color:var(--blue) }
+.contents { display:none; padding:12px 16px; margin:0 0 25px; background:var(--rail); border:1px solid var(--line); border-radius:9px }
+.contents a { display:block; font-size:15px; margin-top:9px }
+h1,h2,h3,strong,b { color:var(--ink) }
+h1,h2,h3 { line-height:1.23; text-wrap:balance; letter-spacing:-.035em; font-weight:700 }
+h1 { font-size:clamp(34px,3.45vw,46px); margin:0 0 18px; letter-spacing:-.045em }
+h2 { margin:1.8em 0 .7em; font-size:26px }
+h3 { margin:1.65em 0 .5em; font-size:19px; letter-spacing:-.02em }
+h1:focus,h2:focus,h3:focus { outline:none }
+.permalink { text-decoration:none; color:var(--muted); opacity:0; padding-left:7px; font-size:.77em; vertical-align:.05em }
+:is(h2,h3):hover .permalink,.permalink:focus { opacity:1 }
+p,ul,ol,figure,dl { margin:0 0 1.1em }
+h1 + p { font-size:18px; line-height:1.6; color:var(--muted); margin-bottom:1.6em }
+ul,ol { padding-left:1.45em }
+li { margin-bottom:.54em; padding-left:.2em }
+li::marker { color:var(--blue); font-weight:650 }
+strong,b { font-weight:640 }
+code,pre { font-family:var(--mono); font-variant-ligatures:none }
+code { font-size:.88em; background:var(--soft); color:var(--ink); padding:.13em .31em; border-radius:4px }
+a code { color:inherit }
+pre { margin:0 0 22px; font-size:14px; line-height:1.7; padding:17px 20px; overflow:auto; background:#151d31; border-radius:10px; color:#e5ebff; scrollbar-color:#54627a transparent }
+.snippet { margin:1.35em 0; background:#1f2941; border-radius:11px; color:#cad7f5; overflow:hidden }
+.snippet pre { margin:0; border-radius:0 }
+.snippet figcaption { display:flex; align-items:center; justify-content:space-between; padding:7px 12px 7px 19px; color:inherit; font:13px/1.6 var(--mono); gap:8px; margin:0 }
+.copy { display:flex; align-items:center; gap:7px; border-radius:6px; padding:4px 7px; font:500 12px system-ui,sans-serif; color:#e3ebff; flex:none }
+.copy:hover { background:#ffffff19 }
+.key { color:#91c2ff }
+.string { color:#a2efd7 }
+.note { margin:1.4em 0; padding:16px 19px 16px 48px; border-radius:9px; position:relative; font-size:15px; background:var(--wash); --tone:var(--blue) }
+.note > .icon { position:absolute; top:19px; left:17px; color:var(--tone) }
+.note > strong:first-of-type { color:var(--tone) }
+.warn { background:var(--cream); --tone:var(--amber) }
+.check { background:var(--mint); --tone:var(--green) }
+table { width:100%; border-collapse:collapse; font-size:15px; line-height:1.56; margin:1.25em 0 1.6em; text-align:left }
+th,td { padding:12px 13px; border-bottom:1px solid var(--line); vertical-align:top }
+th { color:var(--muted); background:var(--soft); font-size:13px; font-weight:600 }
+td:first-child { width:30%; font-weight:550; color:var(--ink) }
+.shot { display:block; border-radius:12px; width:100%; height:auto; border:1px solid var(--line) }
+.zoom { width:100%; cursor:zoom-in; display:block }
+figcaption { margin-top:10px; color:var(--muted); line-height:1.6; font-size:14px }
+#pager { margin-top:50px; padding-top:24px; border-top:1px solid var(--line); display:flex; justify-content:space-between; gap:16px; grid-column:1 }
+#pager a { font-size:15px; font-weight:600; text-decoration:none }
+#pager a:hover { text-decoration:underline }
+#pager small { display:block; color:var(--muted); font-size:13px; font-weight:450 }
+#pager .next { text-align:right; margin-left:auto }
+.reading:has(#overview:not([hidden])) #pager { max-width:none }
+summary { cursor:pointer; color:var(--blue); font-weight:580; font-size:15px }
+summary:hover { text-decoration:underline; text-underline-offset:3px }
+.hero { display:grid; grid-template-columns:57% 43%; position:relative; align-items:center; margin:0 0 43px; min-height:270px }
+.hero h1 { font-size:clamp(37px,3.83vw,57px); letter-spacing:-.055em; line-height:1.12; margin-bottom:18px }
+.hero p { max-width:460px; font-size:clamp(17px,1.4vw,20px); line-height:1.58; margin:0; color:var(--muted) }
+.eyebrow { display:flex; align-items:center; gap:9px; color:var(--blue); font-size:12px; letter-spacing:1.45px; font-weight:700; text-transform:uppercase; margin:0 0 15px }
+.eyebrow:before { content:""; width:23px; height:2px; background:currentColor }
+.art { width:118%; margin:-8% -9%; pointer-events:none }
+.actions { margin-top:27px; display:flex; flex-wrap:wrap; gap:12px }
+.actions a { padding:10px 17px; font-size:14px; font-weight:600; display:inline-flex; gap:10px; align-items:center; border-radius:8px; border:1px solid var(--line); color:var(--ink); text-decoration:none; box-shadow:0 2px 3px var(--shadow); background:var(--paper) }
+.actions .primary { background:#3657e9; border-color:#3150dd; color:#fff; box-shadow:0 3px 6px #3150dd2b }
+.actions a:hover { border-color:var(--blue); color:var(--blue) }
+.actions .primary:hover { background:#2543cb; color:white }
+#overview h2 { font-size:25px; margin:0 0 20px; letter-spacing:-.033em }
+.paths { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; margin:0 0 45px }
+.path { border:1px solid var(--line); padding:22px; border-radius:13px; box-shadow:0 2px 5px var(--shadow); color:var(--muted); text-decoration:none; line-height:1.55; font-size:15px; --tone:var(--blue); --tint:var(--wash) }
+.path:nth-child(2) { --tone:var(--purple); --tint:var(--lilac) }
+.path:nth-child(3) { --tone:var(--green); --tint:var(--mint) }
+.path:hover { border-color:var(--tone); box-shadow:0 5px 14px var(--shadow) }
+.path strong { display:block; font-size:18px; line-height:1.3; letter-spacing:-.025em; margin:17px 0 7px }
+.path > .icon { float:right; margin-top:4px }
+.path:hover > .icon { color:var(--tone) }
+.badge { color:var(--tone); background:var(--tint); width:41px; height:41px; border-radius:11px; display:grid; place-items:center; font-size:18px }
+.tour { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:12px }
+.switch { display:flex; flex-wrap:wrap; gap:8px 18px }
+.switch button { font-size:14px; font-weight:550; padding:0 1px 5px; border-bottom:2px solid transparent; color:var(--muted) }
+.switch [aria-pressed=true] { color:var(--blue); border-color:currentColor }
+#overview figure { margin-bottom:40px; scroll-margin-top:55px }
+#overview td:first-child { width:25% }
+#overview .hero h1 { text-wrap:initial }
+.hero > div { position:relative; z-index:1 }
+#overview .permalink { display:none }
+#overview .tour h2 { margin-bottom:18px }
+.switch button:hover { color:var(--blue) }
+
+
+
+.flow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:0 18px; padding:30px; border-radius:12px; border:1px solid var(--line); background:var(--rail); text-align:center; font-size:14px; line-height:1.55 }
+.flow a { color:var(--text); text-decoration:none; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:19px 10px; border-radius:10px; border:1px solid var(--line); background:var(--paper) }
+.flow strong { display:block; font-size:16px }
+.flow .icon { color:var(--blue); font-size:20px; margin-bottom:9px }
+.flow span { display:block; color:var(--muted); padding-block:12px; font:13px/1.6 var(--mono) }
+.flow span::after { display:block; content:'↓'; font:19px/1.25 system-ui; color:var(--blue) }
+.flow .backend { grid-column:1/-1; background:var(--wash); border-color:var(--blue) }
+.flow a:hover { border-color:var(--blue); box-shadow:0 2px 6px var(--shadow) }
+.flow a:hover strong { color:var(--blue) }
+#outline { scrollbar-gutter:stable }
+@media(min-width:911px) and (max-height:860px) {
+  .sidebar { padding-block:20px }
+  .sidebar a { padding-block:7px }
+  .group { margin-block:18px 5px }
+}
+#overview h3 { margin-top:1.25em }
+#overview h3 + p { max-width:78ch }
+.crumbs a:hover { text-decoration:underline }
+h3 .permalink { font-size:.85em }
+td:first-child code { font-size:.85em }
+#api td:first-child { width:45%; font:500 14px/1.6 var(--mono) }
+#api td:first-child strong { color:var(--blue); font-size:.85em }
+#api h2 + p { margin-bottom:.7em }
+#api h2 + p + table { margin-top:.7em }
+pre:focus-visible { outline-offset:-3px }
+.snippet figcaption { overflow-wrap:anywhere }
+.snippet { min-width:0 }
+td code { box-decoration-break:clone; -webkit-box-decoration-break:clone }
+@media(max-width:700px) {
+  .flow { padding:13px; gap:0 7px; font-size:12px }
+  .flow strong { font-size:14px }
+  .flow a { padding:12px 4px }
+  .flow span { font-size:11px }
+
+  .hero > div { position:static }
+}
+@media(max-width:400px) {
+  .brand span { display:none }
+  .hero .actions a { padding:9px 11px }
+}
+dialog { background:var(--paper); color:var(--text); border:1px solid var(--line); padding:0; border-radius:15px; box-shadow:0 16px 96px #020a2640 }
+dialog::backdrop { background:#0d163d66; backdrop-filter:blur(3px) }
+body:has(dialog[open]) { overflow:hidden }
+#search { width:min(640px,94vw); margin:10vh auto 0; overflow:hidden; max-height:80dvh }
+.query { padding:13px 16px; display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line) }
+#query { min-width:0; flex:1; border:none; background:none; outline:none; color:var(--ink); font-size:17px }
+#results { max-height:calc(80dvh - 115px); overflow:auto; padding:10px }
+#results a { display:block; text-decoration:none; color:var(--muted); padding:10px 14px; border-radius:8px; font-size:14px; line-height:1.55; overflow-wrap:anywhere }
+#results a[aria-selected=true] { background:var(--wash) }
+#results strong { display:block; font-size:15px }
+#results mark { background:none; color:var(--blue); font-weight:650 }
+#status { padding:11px 20px; font-size:13px; border-top:1px solid var(--line); color:var(--muted) }
+#zoom-view { width:fit-content; max-width:97vw; max-height:96dvh; border:none; background:#080808 }
+#zoom-view img { display:block; width:auto; max-width:97vw; max-height:96dvh; cursor:zoom-out }
+#zoom-view button { position:absolute; top:8px; right:8px; color:white; background:#202634; border:1px solid #64748b }
+@media(max-width:1210px) {
+  :root { --side:233px }
+  .sidebar { padding-inline:11px }
+  main { padding-inline:3.8vw }
+  .path { padding:18px }
+  .paths { gap:13px }
+  .hero { margin-bottom:32px }
+}
+@media(max-width:1090px) {
+  .reading:has(#overview[hidden]) { display:block }
+  #outline { display:none }
+  .contents { display:block }
+  .hero h1 { font-size:3.6vw }
+}
+@media(max-width:910px) {
+  :root { --bar:60px }
+  .bar { padding-inline:18px; gap:13px }
+  #menu { display:grid }
+  .sidebar { display:none; position:fixed; z-index:6; inset:0 auto 0 0; height:100dvh; width:min(310px,86vw); padding:15px 17px 35px }
+  body.open { overflow:hidden }
+  .open .sidebar { display:block }
+  .open .shade { display:block; position:fixed; inset:0; z-index:5; background:#0d163d66 }
+  #dismiss { display:grid; margin:0 0 0 auto }
+  .sidebar a { padding-block:11px }
+  .hero h1 { font-size:4.65vw }
+  main { padding:30px 5vw 50px }
+  #find kbd { display:none }
+}
+@media(max-width:700px) {
+  .brand { font-size:20px; gap:6px }
+  .brand span { gap:9px; font-size:15px }
+  #find span { display:none }
+  .bar { gap:6px; padding-inline:11px }
+  #find { justify-content:center; width:36px; height:36px; padding:0; border:none; font-size:16px; background:none; color:var(--text) }
+  .hero { display:block; min-height:auto; margin:12px 0 36px }
+  .hero h1 { font-size:clamp(22px,7vw,43px); width:65%; max-width:340px }
+  .hero p { font-size:17px; max-width:100% }
+  .eyebrow { font-size:11px; margin-bottom:10px }
+  .art { position:absolute; width:43%; max-width:220px; top:0; right:-3vw; margin:0 }
+  .actions a { padding:9px 13px; gap:7px }
+  .paths { grid-template-columns:1fr; gap:12px; margin-bottom:36px }
+  .path { padding:17px 15px 17px 72px; position:relative; font-size:14px }
+  .badge { position:absolute; top:16px; left:15px }
+  .path strong { font-size:17px; margin:0 22px 4px 0 }
+  #overview h2,h2 { font-size:23px }
+  .tour { display:block }
+  .switch { margin:-7px 0 14px }
+  #overview figure { scroll-margin-top:90px }
+  .crumbs { margin-bottom:15px }
+  h1 + p { font-size:17px }
+  .note { padding:14px 15px 14px 41px }
+  .note > .icon { left:13px; top:17px }
+  th,td { padding:10px 6px; font-size:14px }
+  td:first-child { width:33% }
+  #api td:first-child { font-size:12px }
+  pre { padding:14px; font-size:13px }
+}
+@media print {
+  :root { color-scheme:light }
+  body,body * { color:#111!important; background:white!important; box-shadow:none!important }
+  header,.sidebar,#outline,#pager,.permalink,.copy,.actions,.switch,.art,.skip,.crumbs,.contents { display:none!important }
+  main { padding:0 }
+  .reading,.shell,article[hidden],#overview figure[hidden] { display:block!important }
+  article { break-before:page }
+  #overview { break-before:auto }
+  pre { white-space:pre-wrap; overflow:visible; border:1px solid }
+  h2,h3 { break-after:avoid }
+  tr,figure { break-inside:avoid }
+}
+</style>
+<noscript><style>
+  #menu,#theme,#find,.sidebar,#pager,.permalink { display:none }
+  article { margin-bottom:5em }
+  pre { white-space:pre-wrap }
+</style></noscript>
+</head>
+<body>
+<a class="skip" href="#content">Skip to documentation</a>
+<header>
+  <div class="bar">
+    <button id="menu" class="square" data-icon="menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false"></button>
+    <a class="brand" href="#overview">
+      <svg width="35" height="35" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36">
+        <path fill="#405df3" d="M16 1.6a4.4 4.4 0 0 1 4 0l12 6.1a3.7 3.7 0 0 1 2 3.3v14a3.7 3.7 0 0 1-2 3.3l-12 6.1a4.4 4.4 0 0 1-4 0L4 28.3A3.7 3.7 0 0 1 2 25V11a3.7 3.7 0 0 1 2-3.3Z"/>
+        <path fill="#7b98ff" d="M16 1.6a4.4 4.4 0 0 1 4 0l12 6.1q.8.4 1.3 1.1L18 16.6 2.7 8.8Q3.2 8.1 4 7.7Z"/>
+        <path fill="#2c42d7" d="m18 16.6 15.3-7.8q.7.9.7 2.2v14a3.7 3.7 0 0 1-2 3.3l-12 6.1q-1 .5-2 .5Z"/>
+        <path fill="none" stroke="#fff" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.2" d="m3.8 9.4 14.2 7.2 14.2-7.2M18 16.6v16.7"/>
+        <path fill="none" stroke="#fff" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.5" d="m7.2 16.7 3.5 5.2-3.5 1.8m4.9 2.3 2.1 1.1"/>
+      </svg>
+      Sandbox <span>Docs</span>
+    </a>
+    <button id="find" data-icon="search" aria-label="Search documentation" aria-keyshortcuts="Control+k Meta+k /"><span>Search docs…</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" class="square" aria-label="Switch theme"></button>
+  </div>
+</header>
+<div class="shade"></div>
+<div class="shell">
+  <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+    <button id="dismiss" class="square" data-icon="close" aria-label="Close navigation"></button>
+    <nav id="nav" aria-label="Chapters"></nav>
+  </aside>
+  <main id="content" tabindex="-1">
+    <div class="reading">
+      <noscript><p>This guide works as a single page. Use your browser’s Find command to search it.</p></noscript>
+      <article id="overview" data-group="Get started" data-title="Overview" data-symbol="book">
+        <div class="hero">
+          <div>
+            <div class="eyebrow">User guide</div>
+            <h1>Sandbox documentation</h1>
+            <p>Run a shell command or open a Linux desktop in a container. Watch agents work side by side and automate jobs through the Sandbox API.</p>
+            <div class="actions">
+              <a class="primary" href="#quickstart">Quickstart <span data-icon="arrow"></span></a>
+              <a href="#interface"><span data-icon="layout"></span>Tour the wall</a>
+            </div>
+          </div>
+          <svg class="art" viewBox="0 0 510 356" fill="none" role="img" aria-labelledby="illustration-title" stroke-linecap="round" stroke-linejoin="round">
+            <title id="illustration-title">A Linux desktop and terminal on an isolated platform, linked to a container and a shield</title>
+            <defs>
+              <pattern id="grid" width="17" height="17" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="#8198df" opacity=".62"/></pattern>
+              <radialGradient id="haze"><stop offset=".52" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+              <mask id="grid-mask"><ellipse cx="255" cy="178" rx="256" ry="178" fill="url(#haze)"/></mask>
+              <linearGradient id="porcelain" x1=".2" y1="0" x2=".85" y2=".84"><stop stop-color="#fff"/><stop offset=".6" stop-color="#ecf3ff"/><stop offset="1" stop-color="#bfd3ff"/></linearGradient>
+              <linearGradient id="edge"><stop stop-color="#acc6fc"/><stop offset=".46" stop-color="#d9e6ff"/><stop offset=".5" stop-color="#b4cdfc"/><stop offset=".57" stop-color="#789cff"/><stop offset="1" stop-color="#94b5ff"/></linearGradient>
+              <linearGradient id="indigo" x1="0" y1="0" x2=".8" y2=".76"><stop stop-color="#7fbdff"/><stop offset=".5" stop-color="#5c83ff"/><stop offset="1" stop-color="#3f50ec"/></linearGradient>
+              <linearGradient id="rim"><stop stop-color="#4568eb"/><stop offset=".47" stop-color="#5c89ff"/><stop offset=".52" stop-color="#364eed"/><stop offset="1" stop-color="#2437bd"/></linearGradient>
+              <linearGradient id="sky" x1=".22" y1="0" x2=".77" y2=".94"><stop stop-color="#4254eb"/><stop offset=".55" stop-color="#698eff"/><stop offset="1" stop-color="#a5dcff"/></linearGradient>
+              <linearGradient id="frame" x1=".25" y1="0" x2=".8" y2="1"><stop stop-color="#fff"/><stop offset=".64" stop-color="#f8faff"/><stop offset="1" stop-color="#cedfff"/></linearGradient>
+              <filter id="shadow" x="-.7" y="-.7" width="2.4" height="2.4"><feGaussianBlur stdDeviation="8"/></filter>
+              <path id="deck" d="M-140-9-20-65Q0-74 20-65L140-9Q159 0 140 9L20 65Q0 74-20 65L-140 9Q-159 0-140-9Z"/>
+              <path id="skirt" d="M-149.5 0v14q0 5 9.5 9l120 56q20 9 40 0l120-56q9.5-4 9.5-9V0"/>
+              <g id="platform" stroke="#7397f5" stroke-width="1.3">
+                <use href="#skirt" fill="url(#edge)"/>
+                <use href="#deck" fill="url(#porcelain)"/>
+                <use href="#deck" transform="scale(.958 .935)" stroke="white" stroke-width="2"/>
+              </g>
+              <g id="joint"><ellipse rx="4.7" ry="3.4" fill="#f6fbff" stroke="#6188f8" stroke-width="2"/></g>
+              <g id="parcel" stroke-width="1.5">
+                <path d="M0-31 30-16V16L0 31-30 16v-32Z" fill="url(#indigo)" stroke="#4464f2"/>
+                <path d="M0-31 30-16 0-1-30-16Z" fill="url(#porcelain)" stroke="#7697ff"/>
+                <path d="M0-1 30-16V16L0 31Z" fill="#394ded" stroke="#3752da"/>
+                <path d="M-29-15 0 0l29-15M0 0v30" stroke="#e9f0ff"/>
+                <path d="m-16-23 30 15v10" stroke="#8cb5ff" stroke-width="4"/>
+              </g>
+              <clipPath id="display"><rect x="9" y="9" width="168" height="107" rx="6"/></clipPath>
+            </defs>
+            <rect width="510" height="356" fill="url(#grid)" mask="url(#grid-mask)"/>
+            <g stroke="#7699fb" stroke-width="1.45">
+              <path d="m31 217 65-31 61 29M44 245l61 28 53-25M318 142l83-39 58 27M335 221l66-31 63 30M321 266l68 32 44-21"/>
+              <path d="m45 121 51-24 84 40m-61 170 51-24m142-161 71-33V52m-79 240 55 26m41-129 44-21 29 13M210 36l42 20 35-16" stroke-dasharray="4 6"/>
+              <path d="M96 186v-55m305 59v-74m-12 182v-37" stroke-dasharray="4 5"/>
+            </g>
+            <use href="#joint" x="31" y="217"/><use href="#joint" x="96" y="186"/>
+            <use href="#joint" x="105" y="273"/><use href="#joint" x="44" y="245"/>
+            <use href="#joint" x="459" y="130"/><use href="#joint" x="401" y="190"/>
+            <use href="#joint" x="464" y="220"/><use href="#joint" x="389" y="298"/>
+            <g transform="translate(246 216)">
+              <use href="#deck" y="54" fill="#365cec" opacity=".23" filter="url(#shadow)"/>
+              <use href="#platform" y="33"/>
+              <use href="#deck" y="28" fill="#4666e8" opacity=".34" filter="url(#shadow)"/>
+              <g transform="translate(0 15) scale(.96 1)" stroke="#3653ed" stroke-width="1.5">
+                <use href="#skirt" fill="url(#rim)"/>
+                <use href="#deck" fill="url(#indigo)"/>
+              </g>
+              <use href="#platform"/>
+              <use href="#deck" transform="scale(.825 .81)" stroke="#81a1f6" stroke-dasharray="4 5" stroke-width="1.6"/>
+              <path d="m100 31 21-10m-21 43 21-10" stroke="white" stroke-width="3"/>
+              <path d="m-118 23 7 3.3m6 2.8 7 3.3m6 2.8 7 3.3" stroke="#5676e3" stroke-width="2.5"/>
+              <ellipse rx="75" ry="19" cy="12" fill="#405dea" opacity=".28" filter="url(#shadow)" transform="rotate(12)"/>
+            </g>
+            <g stroke="#7293f2" stroke-width="1.5">
+              <path d="M190 222v5q0 2 5 5l54 24q6 3 12 0l30-14q4-2 4-5v-4" fill="url(#edge)"/>
+              <path d="m194 218 29-13q7-3 13 0l55 24q8 4 0 8l-30 14q-6 3-12 0l-55-25q-8-4 0-8Z" fill="url(#porcelain)"/>
+              <path d="M228 186v24q0 8-11 12l41 18q12-6 12-14v-20Z" fill="url(#edge)"/>
+              <path d="M218 182v24q0 8-10 11l41 18q11-6 11-14v-20Z" fill="url(#porcelain)"/>
+              <path d="m210 217 39 17" stroke="#fff" stroke-width="2"/>
+            </g>
+            <g transform="matrix(1 .42 0 1 142 28)">
+              <path d="M4 2 15-8Q19-12 25-12H183Q196-12 196 1V111Q196 117 192 121L182 130 169 119Z" fill="url(#edge)" stroke="#698df3" stroke-width="1.8"/>
+              <path d="M4 2 15-8Q19-12 25-12H183Q190-12 193-8L183 3Z" fill="#edf4ff" stroke="#84a7ff" stroke-width="1.4"/>
+              <rect width="186" height="131" rx="12" fill="url(#frame)" stroke="#6888ee" stroke-width="1.9"/>
+              <rect x="2" y="2" width="182" height="126" rx="10" stroke="white" stroke-width="2"/>
+              <g clip-path="url(#display)">
+                <rect x="9" y="9" width="168" height="107" fill="url(#sky)"/>
+                <circle cx="142" cy="37" r="14" fill="#e0f5ff"/>
+                <path d="m12 94 51-39 33 25 39-24 48 29v40H10Z" fill="#90bdff"/>
+                <path d="m73 96 58-32 54 24v28H73Z" fill="#6189ff"/>
+                <path d="M7 88q34-26 71-5t60-4l41-32v72H7Z" fill="#3e60f5"/>
+                <path d="M4 78q28-11 73 12t107-5v42H4Z" fill="#303dd9"/>
+                <rect x="9" y="9" width="170" height="10" fill="#3046d5" opacity=".74"/>
+                <path d="M16 14h8m129 0h2m4 0h2m4 0h5" stroke="#c3dcff" stroke-width="2"/>
+                <rect x="29" y="33" width="92" height="68" rx="6" fill="#222eb5" opacity=".36"/>
+                <rect x="24" y="28" width="92" height="68" rx="6" fill="#fff" stroke="#3b52e8" stroke-width="1.25"/>
+                <path d="M25 42h90" stroke="#cfdeff" stroke-width="1.5"/>
+                <path d="M32 35h.1m6.6 0h.1m6.6 0h.1" stroke="#809fff" stroke-width="3.7"/>
+                <path d="m38 55 8 6-8 6m14 0h10" stroke="#3f5ef2" stroke-width="4.2"/>
+                <path d="M38 78h35m6 0h14M38 86h19" stroke="#a7c1ff" stroke-width="3"/>
+                <rect x="65" y="102" width="57" height="10" rx="4" fill="#92baff"/>
+                <path d="M73 107h1m9 0h1m9 0h1m9 0h1m9 0h1" stroke="white" stroke-width="5"/>
+              </g>
+              <rect x="9" y="9" width="168" height="107" rx="6" stroke="#3957e4" stroke-width="1.7"/>
+              <path d="M88 123h10" stroke="#86a4f5" stroke-width="2.7"/>
+            </g>
+            <g stroke-linejoin="round" stroke-width="2.4">
+              <path d="m282 165 41 24-17 5 10 19-10 5-10-19-12 12Z" fill="#2438bb" stroke="#2438bb"/>
+              <path d="m280 161 41 24-17 5 10 19-10 5-10-19-12 12Z" fill="white" stroke="#374cef"/>
+            </g>
+            <use href="#parcel" transform="translate(90 137) scale(.94)"/>
+            <use href="#parcel" transform="translate(410 246) scale(.69)"/>
+            <g transform="matrix(1 -.32 0 1 400 95)">
+              <path d="M-30-23 0-34l29 11v25Q27 25 0 40-9 38-19 29-35 15-35-3v-23Z" fill="url(#edge)" stroke="#789cff" stroke-width="1.6"/>
+              <path d="M-28-22 2-32l29 10V1Q29 25 2 40-26 24-28 1Z" fill="url(#porcelain)" stroke="#7397fc" stroke-width="1.6"/>
+              <path d="M-22-17 2-25l23 8V0Q23 19 2 32-20 19-22 0Z" fill="url(#indigo)" stroke="#fff" stroke-width="2"/>
+              <path d="m-9 2 8 8L14-6" stroke="white" stroke-width="5"/>
+            </g>
+            <path d="M83 64v16m-8-8h16m228-32v12m-6-6h12m120 111v12m-6-6h12M156 300v13m-6.5-6.5h13" stroke="#87a8ff" stroke-width="2.2"/>
+          </svg>
+        </div>
+        <h2 id="paths">Choose a workflow</h2>
+        <div class="paths">
+          <a class="path" href="#execution-contract" data-icon="arrow">
+            <span class="badge" data-icon="terminal"></span>
+            <strong>Run a command</strong>
+            Execute Bash, read a file and check the exit code inside a sandbox.
+          </a>
+          <a class="path" href="#viewer" data-icon="arrow">
+            <span class="badge" data-icon="monitor"></span>
+            <strong>Open a desktop</strong>
+            Watch a browser session, take control and capture the screen.
+          </a>
+          <a class="path" href="#orchestration-contract" data-icon="arrow">
+            <span class="badge" data-icon="workflow"></span>
+            <strong>Automate a job</strong>
+            Clone a repository at boot and keep artifacts across job stages.
+          </a>
+        </div>
+        <div class="tour">
+          <h2 id="inside">Inside Sandbox</h2>
+          <div class="switch" role="group" aria-label="Sandbox views" hidden>
+            <button aria-pressed="true" aria-controls="wall-shot">Wall</button>
+            <button aria-pressed="false" aria-controls="request-flow">Architecture</button>
+          </div>
+        </div>
+        <figure id="wall-shot">
+          <img class="shot" src="screenshot.png" width="1076" height="758" alt="The wall shows a live shell on the left and a Linux desktop with the active badge on the right.">
+          <figcaption>Both boxes are live. The <strong>active</strong> badge on the right tells you where the next host MCP shell command will run. <a href="#interface">Explore the controls</a>.</figcaption>
+        </figure>
+        <figure id="request-flow">
+          <div class="flow">
+            <a href="#sbox-a" data-icon="layout"><strong>Wall</strong>sbox-a</a>
+            <a href="#host-mcp" data-icon="plug"><strong>Agent</strong>MCP client</a>
+            <a href="#orchestration-contract" data-icon="workflow"><strong>Job</strong>AJCS</a>
+            <span>/api/containers</span><span>/mcp</span><span>/api/orchestration</span>
+            <a class="backend" href="#sbox-b"><strong>sbox-b</strong>Container lifecycle, tool calls and viewer tickets</a>
+            <span>Container CLI</span><span>TCP · 3213</span><span>TCP · 3211</span>
+            <a href="#runtime" data-icon="box"><strong>Runtime</strong>Container lifecycle</a>
+            <a href="#execution-contract" data-icon="terminal"><strong>execd</strong>Shell and files</a>
+            <a href="#viewer" data-icon="monitor"><strong>spacesd</strong>Desktop and viewer</a>
+          </div>
+          <figcaption>The runtime starts each container. The backend connects to guest services through published ports. A headless guest only needs execd. <a href="#architecture">Trace a viewer request</a>.</figcaption>
+        </figure>
+
+        <h2 id="choose-image">Which sandbox do you need?</h2>
+        <p>A sandbox is a container with its own filesystem and processes. Choose the image for the work you plan to do. Either kind can run commands without opening the wall.</p>
+        <table>
+          <thead><tr><th>Image kind</th><th>When to use it</th></tr></thead>
+          <tbody>
+            <tr><td><a href="#first-shell">Headless</a></td><td>Run a build, inspect files or prepare an artifact. The shell starts without a display, browser or audio service.</td></tr>
+            <tr><td><a href="#first-desktop">Headed</a></td><td>Check a page in Chromium, watch a test or interact with a window. The desktop and the shell share the same guest files.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="choose-client">Who controls the sandbox?</h3>
+        <p>Use the <a href="#sbox-a">wall</a> for a desktop you operate yourself. An <a href="#host-mcp">MCP client</a> can make a sandbox active and work inside it. A job controller can <a href="#running">address each sandbox by ID</a> so simultaneous jobs stay independent.</p>
+        <h3 id="keep-work">What survives a run?</h3>
+        <p>Closing the wall leaves the container running. Removing the container discards its private files. Use a <a href="#storage">named volume or bind mount</a> for results you need after cleanup.</p>
+      </article>
+
+      <article id="quickstart" data-group="Get started" data-title="Quickstart" data-symbol="rocket" data-keywords="install,setup,build,podman">
+        <h1>Quickstart</h1>
+        <p>Boot a headless sandbox, run a command as the guest user and remove the container. For a graphical session, continue to <a href="#first-desktop">your first desktop</a>.</p>
+
+        <h2 id="prerequisites">Prepare the host</h2>
+        <p>These examples use Bash on x86-64 Linux with rootless Podman, stable Rust and Cargo, curl and jq. Start in the <code>sbox-b</code> checkout. The backend can run by itself. For the desktop wall, also check out <code>sbox-a</code> beside the backend.</p>
+        <h3 id="workspace">From a fresh workspace</h3>
+        <p>If you already have the source, skip to <a href="#local-tools">checking your tools</a>. Otherwise, use Git to place the two Sandbox branches and the rustex1 frontend kit where the wall’s symlink expects them.</p>
+        <pre data-label="Shell · optional checkout for both services">git clone https://github.com/mikesmullin/rustex1.git
+mkdir -p psicom
+cd psicom
+git clone -b sbox-b https://github.com/mikesmullin/sandbox.git sbox-b
+git -C sbox-b worktree add -b sbox-a ../sbox-a origin/sbox-a
+cd sbox-b</pre>
+        <h3 id="local-tools">Check your tools</h3>
+        <pre data-label="Shell · check the local tools">podman info
+cargo --version
+curl --version
+jq --version</pre>
+        <p>The first build downloads packages. The shell walkthrough skips the machine-specific viewer settings in <code>config.yaml</code>. Keep the startup log private because sbox-b prints a host MCP token when it first generates one.</p>
+
+        <h2 id="start-backend">Build the image and start sbox-b</h2>
+        <p>Build the small Alpine image with the <code>desktop/</code> directory as the build context. Starting the backend does not build images for you.</p>
+        <pre data-label="Terminal 1 · sbox-b">podman build -t alpine-sandbox:headless -f desktop/Containerfile.headless desktop/
+cargo build
+SANDBOX_RUNTIME=podman SANDBOX2_CONFIG_FILE=/dev/null ./target/debug/sbox-b</pre>
+        <p>Leave the server running. In another terminal, check the HTTP listener and the connection to Podman. An empty pool returns <code>{"ok":true}</code> followed by <code>{"containers":[]}</code>. If boxes already exist, the second response lists them.</p>
+        <pre data-label="Terminal 2 · check the server">base=http://127.0.0.1:3000
+curl -fsS "$base/healthz" | jq
+curl -fsS "$base/api/containers" | jq</pre>
+
+        <h2 id="first-shell">Run your first command</h2>
+        <h3 id="first-create">Create a tracked sandbox</h3>
+        <p>Keep using terminal 2. Save the ID from the <code>202 Accepted</code> response. Filtering with jq keeps the guest token out of the terminal output.</p>
+        <pre data-label="Shell · request a headless container">pool="$base/api/orchestration/sandboxes"
+id=$(curl -fsS "$pool" -H 'Content-Type: application/json' \
+  -d '{"image":"headless"}' | jq -er '.id')
+printf 'Sandbox ID: %s\n' "$id"</pre>
+        <h3 id="first-ready">Wait for the guest</h3>
+        <p>Creation continues after the HTTP request returns. This loop checks the record once a second and prints any boot error. Continue when you see <code>ready</code>.</p>
+        <pre data-label="Shell · poll the new ID">while [ -n "$id" ]; do
+  state=$(curl -fsS "$pool/$id" | jq -er '.state') || break
+  echo "$state"
+  case "$state" in
+    ready) break ;;
+    stopped|error)
+      curl -fsS "$pool/$id" | jq '{state,error,transitions}'
+      break ;;
+  esac
+  sleep 1
+done</pre>
+        <h3 id="first-command">Check the user and working directory</h3>
+        <pre data-label="Shell · call the guest bash tool">curl -fsS "$pool/$id/exec/tools/bash" \
+  -H 'Content-Type: application/json' \
+  -d '{"arguments":{"command":"whoami &amp;&amp; pwd","timeout":10}}' \
+  | jq '.result | {isError,structuredContent}'</pre>
+        <div class="note check"><strong>Expected result.</strong> Look for <code>desktop</code> and <code>/home/desktop</code> in <code>output</code>, with <code>exit_code</code> equal to <code>0</code> and <code>isError</code> set to <code>false</code>.</div>
+        <p>To try the <a href="#exec-files">file tools</a>, keep this terminal open and leave the sandbox running. When finished, verify the ID and delete just this example.</p>
+        <pre data-label="Shell · remove the example sandbox">[ -n "$id" ] &amp;&amp; curl -fsS -X DELETE "$pool/$id" | jq</pre>
+
+        <h2 id="first-desktop">Open your first desktop</h2>
+        <p>Set the <a href="#viewer-config">viewer addresses</a> in <code>config.yaml</code> first. The spacesd build reads the configured host. From <code>sbox-b</code>, build the two binaries that the desktop Containerfile copies from <code>desktop/dist/</code>. The spacesd build needs Python 3 on the host and builds Rust inside a container. The voice helper uses Zig and targets x86-64 Linux.</p>
+        <pre data-label="Shell · build the headed image">./desktop/build-spacesd.sh
+./desktop/build-voice.sh
+podman build -t alpine-desktop:spacesd -f desktop/Containerfile desktop/</pre>
+        <p>Stop the shell-only server with <kbd>Ctrl</kbd> <kbd>C</kbd> and restart it in terminal 1 so it reads <code>config.yaml</code>.</p>
+        <pre data-label="Terminal 1 · enable the viewer">SANDBOX_RUNTIME=podman ./target/debug/sbox-b</pre>
+        <p>In the sibling frontend, <code>vendor/rustex1</code> must resolve to the frontend kit. In this workspace it links to the <code>rustex1</code> checkout alongside <code>psicom</code>.</p>
+        <pre data-label="Another terminal · from sbox-b">cd ../sbox-a
+test -f vendor/rustex1/kit/Cargo.toml &amp;&amp; ./dev.sh</pre>
+        <p>The script uses rustup to add the WebAssembly target and installs wasm-bindgen if missing. Open <a href="http://127.0.0.1:3010/" target="_blank" rel="noopener">the wall on port 3010</a>, click <strong>+ new box</strong> and wait for <strong>live</strong>. Click the screen once to select it and again to open the desktop. Right-click the wallpaper and choose <strong>Terminal</strong>. Running <code>whoami</code> here should also print <code>desktop</code>.</p>
+        <div class="note"><strong>Planning to automate the desktop?</strong> Create it through <a href="#running">orchestration</a> with <code>"image":"headed"</code> or use <a href="#host-mcp">sandbox_create</a>. The wall’s create button uses a separate desktop route that has no orchestration record.</div>
+      </article>
+
+      <article id="interface" data-group="Get started" data-title="Interface tour" data-symbol="layout" data-keywords="wall,tiles,selection">
+        <h1>Interface tour</h1>
+        <p>The wall shows each running sandbox as a tile. The header counts ready boxes and gives you controls to create desktops, remove a selection and inspect tool calls.</p>
+        <h2 id="wall">Read the wall</h2>
+        <figure>
+          <img class="shot" src="screenshot.png" width="1076" height="758" alt="Two live tiles. The shell-only tile is on the left. The active desktop and the tool log button are on the right.">
+          <figcaption>Click the screenshot to enlarge it. The six characters on a tile are the end of its ID. Use the full ID from the API or the detail link in commands.</figcaption>
+        </figure>
+        <p>The cube in the header indicates the wall’s connection to the backend. If it stays red, <a href="#poll-failure">check the container list</a>. A single tile can still be booting while the wall is connected.</p>
+        <table>
+          <thead><tr><th>Label</th><th>What it tells you</th></tr></thead>
+          <tbody>
+            <tr><td>Booting</td><td>The tile is waiting for its guest service. The container may already be running.</td></tr>
+            <tr><td>Live</td><td>The guest passed a readiness check. A shell-only tile is ready to accept commands even though it has no video.</td></tr>
+            <tr><td>Active</td><td>Host MCP routes <code>read</code>, <code>write</code> and <code>bash</code> here. Use <code>sandbox_list</code> to confirm the current choice before writing.</td></tr>
+            <tr><td>Run link</td><td>When a job supplies a <a href="#backref">backref</a>, its label opens the originating run in another tab.</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="select-tiles">Select, open and remove boxes</h2>
+        <h3 id="open-tile">Interact with one desktop</h3>
+        <p>Click a tile header to toggle its selection. Clicking an unselected screen also selects it. Click a selected screen to open the detail view, where pointer and keyboard input reach the guest. Use <strong>← wall</strong> to return to the grid.</p>
+        <p>The detail URL ends in <code>#/sandboxes/&lt;id&gt;</code>. Bookmark that address to return while the box exists. The wall requests a viewer ticket when it loads the desktop. A saved ticket can expire.</p>
+        <h3 id="remove-tiles">Remove a batch</h3>
+        <p>Click several headers to build a selection. The create button changes to <strong>− remove</strong> and shows the count for a batch. Click blank space to clear the selection. Check the selected IDs before removing them, since this stops and deletes each container in turn.</p>
+        <div class="note warn"><strong>Selection belongs to the wall.</strong> Opening a tile leaves the host MCP target unchanged. To change the target for all connected clients, call <a href="#active-box">sandbox_use</a>.</div>
+
+        <h2 id="tool-log">Follow the tool-call log</h2>
+        <p>Click the list icon beside the create button to open <strong>tool calls</strong>. Each entry shows the tool name, arguments, time, duration and a summary. Scroll up to pause automatic scrolling. Return to the bottom to follow new calls.</p>
+        <p>The pane polls only while open and retains up to 500 entries. It covers host MCP calls from every client. Requests made directly through the orchestration driver bypass this log. Check <code>result.isError</code> in the actual reply when a command seems to have succeeded unexpectedly.</p>
+      </article>
+
+      <article id="execution-contract" data-group="Contracts" data-title="Execution contract" data-symbol="terminal" data-keywords="execd,exec,bash,stdio">
+        <h1>Execution contract</h1>
+        <p>Both images run <strong>execd</strong> as the guest user <code>desktop</code>. Use it to execute a command, read text or images, and write files in the same filesystem the desktop sees.</p>
+
+        <h2 id="execd">Reach execd</h2>
+        <p>For a tracked sandbox, set <code>box</code> to its detail URL. These examples use the <code>pool</code> and <code>id</code> variables from the <a href="#first-create">quickstart</a> while the guest is ready.</p>
+        <pre data-label="Shell · discover the installed tools">box="$pool/$id"
+curl -fsS "$box/exec/tools" | jq -r '.tools[].name'</pre>
+        <p>The base tools are <code>bash</code>, <code>read</code> and <code>write</code>. The backend provides a dedicated HTTP call for Bash. Use <code>POST …/exec/rpc</code> for the other tools, or connect an MCP client to the <a href="#host-mcp">host endpoint</a> and select an active sandbox.</p>
+        <div class="note"><strong>Two different tool lists.</strong> <code>…/exec/tools</code> describes this guest’s execd. <code>…/mcp/tools</code> describes the desktop service, spacesd. Some older driver examples show only Bash. The running guest’s schemas reflect the image you actually built.</div>
+
+        <h2 id="bash">Run a single shell command</h2>
+        <p>Send a string <code>command</code> in an <code>arguments</code> object. Each call launches a fresh <code>bash -c</code> without interactive input. Files persist between calls, but a <code>cd</code> or <code>export</code> affects only its shell. Set <code>cwd</code> per call or combine related operations in one command.</p>
+        <pre data-label="POST …/exec/tools/bash" data-json>{
+  "arguments": {
+    "command": "printf 'report ready' &gt; report.txt &amp;&amp; cat report.txt",
+    "cwd": "/home/desktop",
+    "timeout": 10
+  }
+}</pre>
+        <p>The default directory comes from <code>EXECD_DEFAULT_CWD</code>, then the process home directory, then <code>/home/desktop</code>. The supplied images set it to <code>/home/desktop</code>. A missing directory returns a tool error before Bash starts.</p>
+        <h3 id="exec-result">Interpret the reply</h3>
+        <p>The driver wraps the guest result in <code>{ok, result}</code>. Here is an example successful response. Use <code>content</code> for display and <code>structuredContent</code> for decisions in a script.</p>
+        <pre data-label="HTTP 200 · example response" data-json>{
+  "ok": true,
+  "result": {
+    "content": [{"type":"text","text":"report ready"}],
+    "structuredContent": {
+      "output": "report ready",
+      "truncated": false,
+      "exit_code": 0,
+      "wall_time_seconds": 0.1
+    },
+    "isError": false
+  }
+}</pre>
+        <p>Check <code>isError</code> first. A nonzero exit sets it to true, as do timeouts and launch errors. A signal produces exit code <code>128 + signal</code>. Some errors have only a text block, so check for structured fields before reading them.</p>
+        <h3 id="exec-output">Recover long output</h3>
+        <p>execd merges stdout and stderr in arrival order. The text view has a 2,000-line and 50 KiB budget. When output exceeds the budget, look for <code>truncated: true</code> and <code>full_output_path</code>. The full log lives inside the guest, usually at <code>/tmp/execd-output-*.txt</code>. Even the structured <code>output</code> elides the middle beyond 1 MiB. Read or copy the full file before deleting the box.</p>
+        <h3 id="exec-timeout">Budget the command and the request</h3>
+        <p>The optional <code>timeout</code> is a positive number of <strong>seconds</strong>. Without it, execd sets no timer. On expiry it kills the command’s process group and reports partial output. Pick a limit shorter than the <a href="#driver-deadline">driver deadline</a> to leave time for the handshake and response.</p>
+
+        <h2 id="exec-files">Read and write files</h2>
+        <p>POST a <code>tools/call</code> to <code>…/exec/rpc</code>. This request reads the file created by the previous Bash example. Relative paths start in the default directory. Both file tools also accept absolute paths, <code>~/</code> and <code>file://</code> URLs.</p>
+        <pre data-label="Shell · read the first line">curl -fsS "$box/exec/rpc" -H 'Content-Type: application/json' \
+  -d '{"method":"tools/call","id":"report-1","params":{
+    "name":"read","arguments":{"path":"report.txt","offset":1,"limit":1}
+  }}' | jq '.result'</pre>
+        <h3 id="read-window">Page through text and check attachments</h3>
+        <p><code>offset</code> counts lines starting at 1. <code>limit</code> selects a window before the 2,000-line or 50 KiB cap applies. The tool keeps the beginning of that window and suggests the next offset. A trailing newline adds an empty final line to <code>total_lines</code>.</p>
+        <p>For PNG, JPEG, GIF, WebP and BMP files, inspect the image content block and <code>structuredContent.attached</code>. If a file exceeds 4 MiB or a side exceeds 3,136 pixels, execd tries to resize it with FFmpeg. A file still over the byte limit returns metadata with <code>attached: false</code>. Line options have no effect on images.</p>
+        <h3 id="write-file">Replace a file</h3>
+        <pre data-label="POST …/exec/rpc · write text" data-json>{
+  "method": "tools/call",
+  "params": {
+    "name": "write",
+    "arguments": {"path": "reports/status.txt", "content": "ready\n"}
+  }
+}</pre>
+        <p><code>write</code> creates missing parent directories and replaces the target with UTF-8 text. Calls to the same path queue in order. Success reports <code>path</code>, <code>bytes_written</code> and <code>created_dirs</code>. A write under a writable bind changes the host file too.</p>
+
+        <h2 id="browser-tools">Use the optional browser tools</h2>
+        <p>The headed entrypoint sets <code>CUA_BROWSER_TOOLS=1</code> for execd. This enables 15 additional tools backed by spacesd. The shell-only entrypoint leaves them off. Check the installed list before issuing a browser request.</p>
+        <p>Start with <code>browser_open</code>, use <code>browser_snapshot</code> for current element references and pass a reference to <code>browser_act</code>. Refresh the snapshot after navigation. These calls share a browser session and run in sequence. Pair <code>browser_recording_start</code> with <code>browser_recording_stop</code> before collecting a recording.</p>
+
+        <h2 id="exec-transport">Choose HTTP or stdio</h2>
+        <p>Guest HTTP exposes <code>GET /healthz</code> and <code>POST /mcp</code> on port 3213. A direct MCP client uses the record’s <code>execUrl</code> with its guest bearer token. The driver supplies that credential for you.</p>
+        <p>For a parent process that launches execd itself, <code>--stdio</code> or <code>EXECD_TRANSPORT=stdio</code> selects newline-delimited JSON-RPC over pipes. There is no listener or bearer check. Match replies by ID because up to eight requests run concurrently. Notifications produce no line. Closing stdin stops the server and terminates tracked children.</p>
+        <div class="note warn"><strong>Location matters.</strong> A host process that starts execd directly runs commands on the host under its own account. The backend’s sandbox driver uses guest HTTP. See the <a href="execd-contract.md">execd contract</a> for the complete tool schemas and transport rules.</div>
+      </article>
+
+      <article id="mcp-contract" data-group="Contracts" data-title="MCP contract" data-symbol="plug" data-keywords="model context protocol,driver,host mcp">
+        <h1>MCP contract</h1>
+        <p>Sandbox offers two ways to use the Model Context Protocol (MCP). Connect a client to the host to manage a pool, or have a script send one tool request to a particular guest ID.</p>
+
+        <h2 id="host-mcp">Connect a host MCP client</h2>
+        <p>Use Streamable HTTP at <code>http://127.0.0.1:3000/mcp</code>. Every POST needs <code>Authorization: Bearer &lt;host-token&gt;</code>, including on loopback. sbox-b reads <code>SBOX_LAN_TOKEN</code> or creates <code>.sbox-lan-token</code> on first use. Keep this credential and the first startup log private.</p>
+        <pre data-label="Shell · list host tools from sbox-b">token="${SBOX_LAN_TOKEN:-}"
+if [ -z "$token" ]; then token=$(cat .sbox-lan-token); fi
+curl -fsS http://127.0.0.1:3000/mcp \
+  -H "Authorization: Bearer $token" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+  | jq -r '.result.tools[].name'</pre>
+        <p>During <code>initialize</code> the host reports protocol version <code>2025-03-26</code> and server name <code>sbox</code>. It handles <code>ping</code>, <code>tools/list</code> and <code>tools/call</code>. Notifications return HTTP 202 with an empty body.</p>
+        <h3 id="active-box">Choose the active sandbox</h3>
+        <p>Send this JSON-RPC body to the same endpoint. A successful create returns the sandbox detail in <code>result.structuredContent</code>, including its ID and guest token. Keep the full reply out of logs.</p>
+        <pre data-label="POST /mcp · create and select" data-json>{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "sandbox_create",
+    "arguments": {"image": "headless"}
+  }
+}</pre>
+        <table>
+          <thead><tr><th>Tool</th><th>Behavior</th></tr></thead>
+          <tbody>
+            <tr><td><code>sandbox_create</code></td><td>Waits for readiness, then sets the active ID. Choose <code>headed</code> (default) or <code>headless</code>. Optional <code>repos</code> and <code>mounts</code> supply inputs.</td></tr>
+            <tr><td><code>sandbox_list</code></td><td>Returns tracked sandboxes, each with an <code>active</code> flag, and the shared <code>activeId</code>.</td></tr>
+            <tr><td><code>sandbox_use</code></td><td>Sets the active target to an existing <code>id</code>. Check its state before calling a tool.</td></tr>
+            <tr><td><code>read</code>, <code>write</code>, <code>bash</code></td><td>Forward arguments to <a href="#execution-contract">execd</a> on the active guest. These tools take no target ID.</td></tr>
+            <tr><td><code>sandbox_screenshot</code></td><td>Returns a PNG content block from a headed sandbox. Pass an <code>id</code> or use the active one.</td></tr>
+            <tr><td><code>sandbox_destroy</code></td><td>Removes the given <code>id</code>, defaulting to the active one. Pass the ID explicitly for cleanup.</td></tr>
+          </tbody>
+        </table>
+        <div class="note warn"><strong>The active ID is shared.</strong> A second client can change it between calls. Jobs that need a stable target should use the ID in the driver path. If <code>sandbox_create</code> times out, check <code>sandbox_list</code> before creating another box. The 150-second default wait can expire while startup continues.</div>
+
+        <h2 id="driver">Call a guest by ID</h2>
+        <p>The HTTP driver accepts requests under <code>/api/orchestration/sandboxes/:id</code>. It looks up a tracked record, requires <code>ready</code> and probes the guest before validating tool arguments. It derives the guest credential internally. Set <code>pool</code> as in the <a href="#first-create">quickstart</a>. Save the ID of any previous sandbox before requesting a new desktop.</p>
+        <pre data-label="Shell · create a tracked desktop">id=$(curl -fsS "$pool" -H 'Content-Type: application/json' \
+  -d '{"image":"headed"}' | jq -er '.id')
+echo "$id"</pre>
+        <p>Use <a href="#first-ready">the polling loop</a> to wait until this ID is ready. After the example, <a href="#delete-stage">remove the desktop</a> when you no longer need it.</p>
+        <pre data-label="Shell · inspect applications when ready">box="$pool/$id"
+curl -fsS "$box/mcp/tools" | jq '.tools[] | select(.name=="list_apps")'
+curl -fsS "$box/mcp/tools/list_apps" \
+  -H 'Content-Type: application/json' -d '{}' | jq '.result'</pre>
+        <p><code>GET …/mcp/tools</code> forwards the guest’s descriptors, including <code>inputSchema</code> and any annotations. A tool POST accepts only an optional <code>arguments</code> object. Use a tool name of 1–128 ASCII letters, digits, dots, underscores or hyphens. The equivalent shell route is <code>POST …/exec/tools/bash</code>.</p>
+        <h3 id="mcp-handshake">What one request does</h3>
+        <p>For each operation the driver sends <code>initialize</code>. If the guest issues an <code>Mcp-Session-Id</code>, it sends <code>notifications/initialized</code> and carries that session header through the operation. It discards the session afterward. There is no model invocation, sampling or automatic replay of the requested operation.</p>
+        <h3 id="rpc">Forward another method</h3>
+        <p>Use <code>POST …/mcp/rpc</code> for spacesd or <code>POST …/exec/rpc</code> for execd. Send <code>method</code>, optional object <code>params</code> and an optional numeric or string <code>id</code>. The driver adds <code>jsonrpc</code>. An omitted ID defaults to 1 for ordinary calls.</p>
+        <pre data-label="POST …/mcp/rpc · request a desktop observation" data-json>{
+  "id": "screen-1",
+  "method": "tools/call",
+  "params": {
+    "name": "get_desktop_state",
+    "arguments": {"max_image_dimension": 1600}
+  }
+}</pre>
+        <p>An explicit <code>"id":null</code> or a <code>notifications/</code> method sends a notification. Expect <code>202 {"ok":true}</code> without a result. Forwarding <code>initialize</code> or <code>notifications/initialized</code> skips the driver’s own handshake.</p>
+
+        <h2 id="driver-deadline">Handle errors and timeouts</h2>
+        <p>On a successful HTTP call, check <code>result.isError</code> even when <code>ok</code> is true. Invalid arguments can produce a protocol error, while a valid Bash request that exits with code 1 produces a tool error.</p>
+        <table>
+          <thead><tr><th>Driver HTTP status</th><th>How to respond</th></tr></thead>
+          <tbody>
+            <tr><td>400</td><td>Fix the body or tool name. For <code>upstream_rejected</code>, read <code>error.details.jsonrpc</code> for the guest’s code and message.</td></tr>
+            <tr><td>404</td><td>Check the full ID and path. A desktop created by the wall has no driver record.</td></tr>
+            <tr><td>409</td><td>Poll detail on <code>sandbox_not_ready</code>. For <code>not_applicable</code>, use a headed guest to reach the GUI.</td></tr>
+            <tr><td>502</td><td>Check the named daemon and its credential. A healthy desktop can still have an unreachable execd.</td></tr>
+            <tr><td>504</td><td>The outcome is unknown. Inspect the file or desktop before deciding whether to repeat the action.</td></tr>
+          </tbody>
+        </table>
+        <p><code>MCP_DRIVER_TIMEOUT_MS</code> budgets 30,000 milliseconds by default for the handshake and operation together. A timeout can occur after the guest has acted. Review <code>readOnlyHint</code> and <code>idempotentHint</code> when available. Repeating a click or command can duplicate its effects. See the <a href="mcp-driver-contract.md">MCP driver contract</a> for the wire examples.</p>
+      </article>
+
+      <article id="orchestration-contract" data-group="Contracts" data-title="Orchestration contract" data-symbol="workflow" data-keywords="ajcs,job,provision,lifecycle">
+        <h1>Orchestration contract</h1>
+        <p>AJCS, the job controller, uses the orchestration API to provision a container for a stage. Other HTTP clients can follow the same sequence. Create one sandbox, wait for it, check the inputs, run the work and remove the container.</p>
+
+        <h2 id="orchestration">Request a sandbox</h2>
+        <p>Send JSON to <code>POST /api/orchestration/sandboxes</code> on the backend. An empty object requests a headed sandbox with four CPUs and <code>2048M</code> of memory. This example requests a shell, checks out a repository and attaches a named volume.</p>
+        <pre data-label="POST /api/orchestration/sandboxes" data-json>{
+  "image": "headless",
+  "repos": [
+    {"url": "https://github.com/octocat/Hello-World.git", "ref": "master"}
+  ],
+  "volumes": [
+    {"type": "volume", "name": "job-artifacts", "mount": "/artifacts", "mode": "rw"}
+  ],
+  "resources": {"cpus": 2, "memory": "2G"}
+}</pre>
+        <p>The response is <code>202 Accepted</code> with an initial detail record. Save the opaque <code>id</code> immediately, including for failed-stage cleanup. The background task creates volumes and starts the container after the request has been accepted.</p>
+        <h3 id="create-fields">Validate the inputs</h3>
+        <table>
+          <thead><tr><th>Field</th><th>Accepted values</th></tr></thead>
+          <tbody>
+            <tr><td><code>image</code></td><td>Use <code>headed</code> or <code>headless</code> for a configured image. A simple local image reference such as <code>sbox-video:latest</code> selects the headless service model. Registry paths with slashes are invalid.</td></tr>
+            <tr><td><code>repos</code></td><td>Up to 20 objects with a Git <code>url</code> and optional <code>ref</code>. Use a branch or tag accepted by <code>git clone -b</code>. Omit it for the default branch.</td></tr>
+            <tr><td><code>volumes</code></td><td>Up to 16 <a href="#storage">named volumes or binds</a>. Guest mount points must be unique across both types. Set <code>mode</code> explicitly when the input should be read-only.</td></tr>
+            <tr><td><code>resources</code></td><td>Integer <code>cpus</code> from 0 through 32, with 0 meaning no quota. Give <code>memory</code> in M or G, up to 64G.</td></tr>
+            <tr><td><code>network</code></td><td>Omit it or set it to <code>true</code>. The validator rejects <code>false</code> because the driver needs published ports.</td></tr>
+            <tr><td><code>devices</code></td><td>An optional array of host device strings. The backend passes accepted entries to the runtime as <code>--device</code>. Leave this out unless the workload needs a device.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="backref">Link a job to its tile</h3>
+        <p>Add a <code>backref</code> object to the create request when someone watching the wall should be able to return to the run. The backend validates, stores and echoes these values. The browser follows the URL when the user clicks the chip.</p>
+        <pre data-label="JSON · optional backref example" data-json>{
+  "backref": {
+    "system": "ajcs",
+    "kind": "run",
+    "id": "54",
+    "label": "Smoke test #54",
+    "url": "http://127.0.0.1:8483/runs/54"
+  }
+}</pre>
+        <p><code>system</code> and <code>kind</code> start with a lowercase letter and accept lowercase letters, digits, hyphens and underscores up to 32 characters. Use a nonempty string ID without whitespace and a display label, each up to 128 bytes. Supply an HTTP or HTTPS URL of at most 2,048 bytes. Omit the whole object when there is no run.</p>
+
+        <h2 id="lifecycle">Poll the lifecycle</h2>
+        <p>Read <code>GET /api/orchestration/sandboxes/:id</code>. Use <code>state</code> for control flow, <code>error.code</code> for failure handling and the timestamped <code>transitions</code> for diagnostics. A fast boot can pass through several states between polls.</p>
+        <table>
+          <thead><tr><th>State</th><th>What the controller should do</th></tr></thead>
+          <tbody>
+            <tr><td><code>creating</code></td><td>Wait while the backend prepares named volumes and creates the container.</td></tr>
+            <tr><td><code>starting</code></td><td>Wait for startup and the health probe. Without repositories this leads directly to readiness.</td></tr>
+            <tr><td><code>cloning</code></td><td>Wait for the requested repositories to clone in sequence inside the guest.</td></tr>
+            <tr><td><code>ready</code></td><td>Check each required repository, then call the driver. A successful health check establishes readiness.</td></tr>
+            <tr><td><code>error</code></td><td>Record <code>error.code</code> and <code>error.message</code>. Investigate volume, create, start or readiness failures before cleanup.</td></tr>
+            <tr><td><code>stopped</code></td><td>The runtime still has a container, but it cannot take work. End the stage or provision a replacement.</td></tr>
+            <tr><td><code>deleted</code></td><td>Only DELETE returns this state. Later reads of the ID return 404.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="clone-results">Check the checkout separately</h3>
+        <p>Clones run as <code>desktop</code> under <code>/home/desktop/repos/</code>. Names come from the URL, with suffixes such as <code>-2</code> for collisions. Use the returned <code>repos[].path</code>. A failed clone sets <code>cloned</code> to false with a per-repository <code>error</code>. The desktop or shell can still become ready.</p>
+        <pre data-label="Shell · inspect a stage without printing credentials">curl -fsS "$pool/$id" | jq '{
+  id, state, error, transitions,
+  repos: [.repos[] | {path, cloned, error}]
+}'</pre>
+
+        <h2 id="record-shapes">Read list and detail records</h2>
+        <p>The collection returns <code>{"sandboxes":[…]}</code> with IDs, kinds, image tags, states, ports, URLs, repositories, volumes and creation times. Create and detail also return <code>cpus</code>, <code>memory</code>, <code>updatedAt</code>, <code>transitions</code>, <code>error</code> and a guest <code>token</code>. The list omits the token.</p>
+        <p>For headless records, <code>mcpPort</code>, <code>mcpUrl</code> and <code>quicPort</code> are null. Use <code>execUrl</code> for a direct shell client. If a record has no <code>execPort</code>, the exec driver cannot serve it. The <a href="#driver">ID-based driver</a> handles credentials and ports for normal jobs.</p>
+
+        <h2 id="delete-stage">End the stage</h2>
+        <p>Collect outputs first. <code>DELETE /api/orchestration/sandboxes/:id</code> requests cancellation of any ongoing startup, waits up to 20 seconds for it to settle, then stops and removes the container. The response includes <code>id</code>, <code>state: "deleted"</code> and the mounts marked <code>persisted: true</code>. A repeated delete returns <code>404 not_found</code>.</p>
+        <p>The <a href="orchestration-contract.md">orchestration contract</a> gives the full exchange. The <a href="#running">operations walkthrough</a> shows how to pass an artifact to the next stage.</p>
+      </article>
+
+      <article id="sbox-a" data-group="Architecture" data-title="sbox-a desktop viewer" data-symbol="blocks" data-keywords="frontend,wasm,wall">
+        <h1>sbox-a desktop viewer</h1>
+        <p><strong>sbox-a</strong> is the wall you open in the browser. <strong>sbox-b</strong> manages the containers. The desktop you see in a tile comes from a third process, <strong>cua-spacesd</strong>, running inside that container.</p>
+
+        <h2 id="two-branches">Two branches, two services</h2>
+        <p>The repository separates the frontend and backend into the <code>sbox-a</code> and <code>sbox-b</code> branches. Keep them in adjacent directories to run both. The wall can restart without interrupting a running job, and agents can use the backend without starting the wall.</p>
+        <table>
+          <thead><tr><th>Component</th><th>Responsibility</th></tr></thead>
+          <tbody>
+            <tr><td>sbox-a · 3010</td><td>Serves the browser application. Owns the tile layout, local selection, detail URL, viewer URLs and tool-log panel.</td></tr>
+            <tr><td><a href="#sbox-b">sbox-b</a> · 3000</td><td>Answers REST and host MCP requests, controls the runtime, tracks orchestration records and obtains viewer tickets.</td></tr>
+            <tr><td><a href="#viewer">Viewer proxy</a> · 3100</td><td>Runs inside sbox-b on separately configured listeners. Forwards the viewer page, media and permitted operations to spacesd.</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="architecture">Trace a desktop from click to frame</h2>
+        <ol>
+          <li>Clicking <strong>+ new box</strong> sends <code>POST /api/containers</code> to the wall server. The server forwards it to sbox-b. The backend starts a desktop and returns <code>201</code>.</li>
+          <li>The WebAssembly app polls <code>GET /api/containers</code> once a second. A running container appears as booting until its published guest service answers the readiness check.</li>
+          <li>For a ready desktop the wall requests <code>GET /api/containers/:id/viewer</code>. sbox-b calls <code>SystemService.CreateViewerTicket</code> on spacesd and returns a URL for that box.</li>
+          <li>The tile loads the URL in an iframe. The viewer connects through the proxy to the guest’s media WebSocket. Video and input continue independently of the wall’s polling interval.</li>
+        </ol>
+        <h3 id="wall-state">Which state lives in the browser?</h3>
+        <p>The wall calculates the number of columns from the square root of the tile count, rounded up and capped at four. Opening a tile filters the visible list to one ID. If that container disappears, the poll clears the selection and returns to the grid.</p>
+        <p>The wall can show a desktop created by a person alongside a tracked job using the same image. The common key is the full container ID. The <a href="#active-box">active ID</a> comes from sbox-b and can change independently of the selected tile.</p>
+
+        <h2 id="wall-server">Follow the frontend routes</h2>
+        <p><code>server/src/main.rs</code> registers two forwards. <code>server/src/proxy.rs</code> sends <code>/api/*</code> to <code>SANDBOX_API_ORIGIN</code>, defaulting to <code>127.0.0.1:3000</code>. It maps <code>/ajcs/*</code> to <code>/v1/*</code> on <code>SANDBOX_AJCS_ORIGIN</code>, normally <code>127.0.0.1:4482</code>. Host MCP clients connect directly to sbox-b or its gateway.</p>
+        <h3 id="frontend-files">Locate a UI change</h3>
+        <p>In <code>sbox-a/app/src/</code>, start with <code>lib.rs</code> for timers, <code>pages.rs</code> for the controls and <code>store.rs</code> for selection and requests. The development server compiles the Rust app to WebAssembly. The shell and styling live in <code>web/</code>.</p>
+      </article>
+
+      <article id="sbox-b" data-group="Architecture" data-title="sbox-b backend" data-symbol="layers" data-keywords="backend,rust,container cli">
+        <h1>sbox-b backend</h1>
+        <p>The Rust service connects the wall, MCP clients and job controllers to container runtimes. It handles JSON requests on the control port and runs a separate proxy for guest desktops.</p>
+
+        <h2 id="backend-routes">Follow a request through sbox-b</h2>
+        <p><code>src/main.rs</code> registers HTTP routes in prefix order. Requests for a sandbox’s <code>mcp</code> and <code>exec</code> resources reach <code>mcp_driver.rs</code> first. Lifecycle requests go to <code>orchestration.rs</code>. The general <code>/api/</code> handler handles wall operations after these more specific routes.</p>
+        <h3 id="host-to-guest">From host MCP to guest execution</h3>
+        <p>A host <code>tools/call</code> for <code>bash</code> reaches <code>mcp_server.rs</code>. That handler authenticates the client, resolves the active record and checks its state. The driver sends the operation to execd over the published TCP port. The host records a summary in <code>journal.rs</code> and returns the guest’s result.</p>
+        <p>A job calling <code>…/:id/exec/tools/bash</code> reaches the same guest operation by ID. It uses the REST driver’s own readiness checks and response envelope. This is why the wall’s host tool log can be empty while a job is running.</p>
+
+        <h2 id="runtime">Choose a container runtime</h2>
+        <p><code>src/api/container_cli.rs</code> discovers the first executable on <code>PATH</code> in this order. Set <code>SANDBOX_RUNTIME</code> before startup to choose one explicitly. Build the images with the same engine and user that run sbox-b.</p>
+        <table>
+          <thead><tr><th>CLI</th><th>How the adapter uses it</th></tr></thead>
+          <tbody>
+            <tr><td><code>container</code></td><td>Apple’s CLI supplies the command vocabulary used internally by the backend, including <code>ls</code> and <code>inspect</code>.</td></tr>
+            <tr><td><code>podman</code></td><td>The Linux quickstart uses this adapter. It translates CPU quotas to <code>--cpus</code>, adds the loopback address to published ports and normalizes <code>localhost/</code> image names.</td></tr>
+            <tr><td><code>docker</code></td><td>Uses the same adapter as Podman. Check support for the emitted <code>--userns keep-id</code> flag and the CLI’s JSON listing format if creation or listing fails.</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="guest-ports">Map guest services to the host</h2>
+        <p>The backend allocates host ports at creation. Use the URLs in the orchestration record to find them. Hard-coding a guest port on the host can reach the wrong service, and a container address may be unavailable on rootless Podman.</p>
+        <table>
+          <thead><tr><th>Guest port</th><th>Service and mapping</th></tr></thead>
+          <tbody>
+            <tr><td>3211 / TCP</td><td>Headed only. <code>mcpPort</code> reaches spacesd for desktop MCP, gRPC-Web, the viewer and WebSocket media. Readiness uses <code>/health</code>.</td></tr>
+            <tr><td>3212 / UDP</td><td>Headed only. <code>quicPort</code> is the spacesd QUIC mapping for native media clients.</td></tr>
+            <tr><td>3213 / TCP</td><td><code>execPort</code> reaches execd in both tracked kinds. Headless readiness uses <code>/healthz</code> here. Manual wall creation only publishes desktop ports.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="two-lists">Why the lists differ</h3>
+        <p><code>GET /api/containers</code> filters runtime rows by the configured image tags. Its <code>mcpPort</code> field holds the readiness port, even for headless guests. The orchestration list uses saved records, with a distinct <code>execPort</code> and a null <code>mcpPort</code> for headless guests. A custom image may be tracked without appearing on the wall.</p>
+
+        <h2 id="reconcile">Recover state after a restart</h2>
+        <p>The backend saves tracked records and <code>activeId</code> in <code>tmp/orchestration-state.json</code>. On list and detail reads it compares settled records to the runtime. Running guests can return to ready after a successful probe. An inspect call distinguishes a stopped container from a missing one.</p>
+        <p>Missing containers are pruned, except for error records retained for diagnosis. If listing fails, the backend serves last-known records. Successful lifecycle probes can be cached for 30 seconds. The REST driver makes a fresh one-second health check before forwarding a call.</p>
+      </article>
+
+      <article id="running" data-group="Operations" data-title="Running sandboxes" data-symbol="box" data-keywords="create,delete,run,volumes">
+        <h1>Running sandboxes</h1>
+        <p>Pick a creation route based on how you plan to use the box. For multi-stage jobs, give each stage its own ID and share only the files the next stage needs.</p>
+
+        <h2 id="creation-routes">Choose a starting point</h2>
+        <table>
+          <thead><tr><th>Start from</th><th>When you can start work</th></tr></thead>
+          <tbody>
+            <tr><td><a href="#wall">+ new box</a></td><td>Watch for <strong>live</strong>. The wall creates a desktop and displays its viewer. Use the wall to remove it.</td></tr>
+            <tr><td><a href="#active-box">sandbox_create</a></td><td>Wait for the MCP result. On success the new tracked box is active and ready for host tools.</td></tr>
+            <tr><td><a href="#orchestration">HTTP POST</a></td><td>Save the returned ID, then poll for <code>ready</code>. REST creation leaves the host MCP selection alone.</td></tr>
+          </tbody>
+        </table>
+        <p>To watch an automated job, create a tracked <code>headed</code> sandbox with the default tag. Open the wall and match the end of the full ID to the tile. Keep the job’s own ID for all driver calls.</p>
+
+        <h2 id="storage">Choose where files live</h2>
+        <h3 id="private-files">Private workspace</h3>
+        <p>Use <code>repos</code> for a fresh working copy in the guest. Build products under the checkout disappear when the container is removed. Move the files you need into a mount before cleanup.</p>
+        <h3 id="bind-mount">Read-only input from the host</h3>
+        <p>Prepare a directory on the host first. Replace the example path with its absolute path. A bind exposes that directory at the specified guest <code>mount</code>. Use <code>ro</code> for inputs that must remain unchanged.</p>
+        <pre data-label="JSON · mount a host directory for inspection" data-json>{
+  "image": "headless",
+  "volumes": [
+    {"type":"bind","path":"/tmp/run-42/evidence","mount":"/evidence","mode":"ro"}
+  ]
+}</pre>
+        <p>Both paths must be absolute, at most 256 bytes and different from <code>/</code>. Avoid whitespace and colons in either path and commas in bind specifications. The API checks the path syntax. A missing source directory can still cause <code>create_failed</code> later.</p>
+        <h3 id="named-volume">Outputs shared by several stages</h3>
+        <p>A named volume belongs to the runtime. The backend creates it if needed and reuses it by name. Use a separate name per run to avoid mixing outputs. Names start with an ASCII letter or digit and allow letters, digits, dots, hyphens and underscores, up to 64 characters.</p>
+
+        <h2 id="handoff">Pass a report between two boxes</h2>
+        <p>This Bash example assumes a running backend and the headless image from <a href="#start-backend">Quickstart</a>. The helpers below poll a new guest and check the tool’s own error flag. Keep the same terminal for both stages.</p>
+        <pre data-label="Shell · define the stage helpers">pool=http://127.0.0.1:3000/api/orchestration/sandboxes
+volume="report-$(date +%s)-$$"
+
+start_stage() {
+  local spec state
+  spec=$(jq -nc --arg name "$volume" --arg mode "$1" \
+    '{image:"headless",volumes:[{name:$name,mount:"/artifacts",mode:$mode}]}')
+  id=$(curl -fsS "$pool" -H 'Content-Type: application/json' \
+    -d "$spec" | jq -er '.id') || return 1
+  echo "Stage $id"
+  for attempt in {1..130}; do
+    state=$(curl -fsS "$pool/$id" | jq -er '.state') || return 1
+    case "$state" in
+      ready) return 0 ;;
+      stopped|error) break ;;
+    esac
+    sleep 1
+  done
+  curl -fsS "$pool/$id" | jq '{state,error}'
+  return 1
+}
+
+run_step() {
+  curl -fsS "$pool/$id/exec/tools/bash" \
+    -H 'Content-Type: application/json' \
+    -d "$(jq -nc --arg cmd "$1" '{arguments:{command:$cmd,timeout:10}}')" \
+    | jq -er '.result | if .isError == false then .structuredContent.output
+                         else error(.content[0].text) end'
+}</pre>
+        <h3 id="produce">Write the report</h3>
+        <p>New volumes can be root-owned. Give the guest user ownership of a subdirectory on this fresh volume. The write itself runs as <code>desktop</code>. The final command deletes the producer only if the write succeeds.</p>
+        <pre data-label="Shell · producer">start_stage rw &amp;&amp;
+run_step 'sudo mkdir -p /artifacts/out &amp;&amp;
+  sudo chown desktop:desktop /artifacts/out &amp;&amp;
+  echo "stage one complete" &gt; /artifacts/out/report.txt' &amp;&amp;
+curl -fsS -X DELETE "$pool/$id" | jq</pre>
+        <h3 id="consume">Read it in a fresh sandbox</h3>
+        <p>After the producer returns <code>deleted</code>, mount the same volume read-only. Expect <code>stage one complete</code> from a different sandbox ID.</p>
+        <pre data-label="Shell · consumer">start_stage ro &amp;&amp;
+run_step 'cat /artifacts/out/report.txt' &amp;&amp;
+curl -fsS -X DELETE "$pool/$id" | jq</pre>
+
+        <h2 id="cleanup">Check what remains</h2>
+        <p>On failure, inspect the last printed stage ID and its <a href="#lifecycle">transitions</a> before retrying. A failed step leaves its sandbox available for diagnosis. Deleting a tracked sandbox clears the active ID if it pointed there. Other boxes continue running.</p>
+        <p>Use <code>podman volume inspect "$volume"</code> to check the retained volume. After archiving the output and removing its consumers, reclaim this example’s storage with <code>podman volume rm "$volume"</code>. The host owner manages bind directories separately.</p>
+      </article>
+
+      <article id="viewer" data-group="Operations" data-title="The viewer" data-symbol="monitor" data-keywords="viewer,iframe,ticket,media,websocket">
+        <h1>The viewer</h1>
+        <p>Open a ready headed sandbox to see the same desktop that an agent controls. A browser loads the viewer from spacesd through the sbox-b proxy and uses a WebSocket for media and input.</p>
+
+        <h2 id="viewer-config">Configure the listeners</h2>
+        <p>sbox-b starts the viewer proxy when <code>viewer.host</code> and a numeric <code>viewer.port</code> are both set. Edit <code>config.yaml</code> in the project root or point <code>SANDBOX2_CONFIG_FILE</code> at another file. Restart sbox-b after edits because it caches the configuration.</p>
+        <pre data-label="config.yaml · local Linux example" data-yaml>viewer:
+  host: "127.0.0.2"
+  port: 3100
+  fps: 15
+  ancestors: "http://127.0.0.1:3010"</pre>
+        <p>This local example uses two distinct loopback addresses on Linux. The proxy binds HTTPS on the configured address and HTTP on <code>127.0.0.1</code> at the same port. Verify both bind messages in the backend log. Choosing <code>127.0.0.1</code> for both would make the listeners contend for the same socket.</p>
+        <h3 id="viewer-lan">Watch from a second device</h3>
+        <p>For LAN viewing, replace <code>127.0.0.2</code> with an address assigned to the host and reachable from the device. Restrict access to trusted viewers. The proxy generates a self-signed certificate in <code>.viewer-tls/</code> and reuses it. Verify the certificate on the viewing device before opening an embedded session.</p>
+        <p><code>fps</code> defaults to 15 and accepts 1–120. <code>ancestors</code> is a quoted, comma-separated list of origins that embed the viewer. The proxy rewrites the viewer document’s <code>frame-ancestors</code> directive with these origins, <code>'self'</code> and applicable request origins. Restrict access to the listener separately.</p>
+
+        <h2 id="viewer-ticket">Get a fresh viewer URL</h2>
+        <p>The wall handles tickets automatically. To embed a desktop yourself, use the full ID of a ready headed box and pass the embedding page’s origin. The following shell request assumes <code>id</code> holds that ID.</p>
+        <pre data-label="Shell · mint a local viewer URL">curl -fsSG "http://127.0.0.1:3000/api/containers/$id/viewer" \
+  --data-urlencode 'origin=http://127.0.0.1:3010' | jq -r '.url'</pre>
+        <p>Set the iframe source to the returned URL, including its fragment. Keep that URL private. Request a fresh one for each load. sbox-b uses the guest credential to create the ticket so the page can connect without receiving that credential.</p>
+        <h3 id="viewer-origin">Which address will the browser open?</h3>
+        <p>A loopback <code>origin</code> selects <code>http://127.0.0.1:3100</code> with the example port. A remote or omitted origin selects the configured HTTPS address. The current wall omits the query parameter, so check the HTTPS listener and certificate even for a wall opened locally.</p>
+        <p>To open a desktop directly on the viewer listener, visit <code>http://127.0.0.1:3100/s/&lt;id&gt;/open</code> locally or the corresponding HTTPS address remotely. This route issues a fresh ticket and redirects to the viewer. Anyone who can reach that listener and knows the ID can request this redirect.</p>
+
+        <h2 id="viewer-media">Work with the display and audio</h2>
+        <p>Xvfb creates a virtual display, normally 1280 × 800, and Openbox manages its windows. Right-click the wallpaper to launch Terminal or Chromium. PipeWire provides the audio devices used when spacesd opens a media session.</p>
+        <p>The normal browser stream carries H.264 video and Opus audio. Loopback HTTP and LAN HTTPS let the browser use WebCodecs. If the viewer repeatedly reconnects, check <a href="#blank-screen">the codec and audio diagnostics</a>.</p>
+        <h3 id="capture-screen">Capture a still image</h3>
+        <p>On a tracked headed guest, <code>sandbox_screenshot</code> calls <code>get_desktop_state</code> with a maximum image dimension of 1,600 and returns a PNG block. A job can make the <a href="#rpc">same observation by ID</a>. The separate wall snapshot endpoints use the guest’s <code>import</code> utility and can report 501 if capture is unavailable.</p>
+      </article>
+
+      <article id="isolation" data-group="Operations" data-title="Isolation" data-symbol="shield" data-keywords="network,security,authentication,credentials,permissions">
+        <h1>Isolation</h1>
+        <p>The guest has its own processes and filesystem. A host directory, a device or a network service you make reachable can carry changes beyond that container. Choose those connections when you provision the box.</p>
+
+        <h2 id="mount-access">Limit filesystem access</h2>
+        <p>Use a guest clone for disposable edits. For host-owned inputs, mount a narrow directory read-only. The two creation APIs use different field names and defaults.</p>
+        <table>
+          <thead><tr><th>Create route</th><th>Host directory mapping</th></tr></thead>
+          <tbody>
+            <tr><td>Host MCP</td><td><code>mounts[]</code> uses <code>path</code> and optional <code>target</code>. The guest target defaults to the host path and <code>mode</code> defaults to <strong>ro</strong>.</td></tr>
+            <tr><td>Orchestration</td><td><code>volumes[]</code> uses <code>type: "bind"</code>, <code>path</code> and <code>mount</code>. The default mode for binds and named volumes is <strong>rw</strong>.</td></tr>
+          </tbody>
+        </table>
+        <p>Removing a box cannot undo changes already made through a writable bind. Keep credentials and unrelated checkouts out of the mounted directory. Grant device access only when the job actually uses it.</p>
+        <h3 id="guest-user">Check which user owns the files</h3>
+        <p>The Podman create command uses <code>--userns keep-id --user 0</code>. The entrypoint needs root inside the guest to start services. Shell and file operations run as <code>desktop</code>, normally UID 1000. With a matching host UID, this lets ordinary Git commands preserve ownership on a shared checkout.</p>
+        <p>The supplied images allow passwordless sudo in the guest. Keep repository edits under <code>desktop</code>. Reserve privileged setup for tasks such as preparing a new volume directory, and check ownership before changing it.</p>
+
+        <h2 id="network">Keep control services local</h2>
+        <p>The default backend address is <code>127.0.0.1:3000</code>. Its REST API has no login and can create containers with host mounts. Restrict access to sbox-b and to the sbox-a server that forwards <code>/api/*</code>. Changing <code>HOST</code> can publish all those routes together.</p>
+        <p>Guest ports are mapped through host loopback. Inside a container, <code>127.0.0.1</code> reaches that guest. A clone from a Git service available only on host loopback will fail. The default sandbox still has network connectivity, and the current HTTP driver rejects <code>network: false</code>.</p>
+        <h3 id="gateway">Separate remote MCP and viewing</h3>
+        <p><code>./target/debug/sbox-lan</code> forwards only <code>POST /mcp</code>. It listens at <code>127.0.0.1:7777</code> by default. <code>--bind</code> chooses a specific address, and <code>--lan</code> binds all IPv4 interfaces. It checks for a bearer header and passes it to sbox-b for validation. This gateway speaks plain HTTP, so use a protected connection for remote clients.</p>
+        <p>The viewer has its own listener. It forwards viewer assets, <code>/media</code>, <code>/files</code> and permitted stream, clipboard, presence, capability and filesystem calls. It rejects guest <code>/mcp</code> and process-control routes. A viewer can still interact with the desktop and its files. Restrict who can reach <a href="#viewer-origin">the viewer’s open route</a>.</p>
+
+        <h2 id="tokens">Keep credentials separate</h2>
+        <table>
+          <thead><tr><th>Credential</th><th>Where it belongs</th></tr></thead>
+          <tbody>
+            <tr><td>Host bearer</td><td><code>.sbox-lan-token</code> or <code>SBOX_LAN_TOKEN</code> authorizes management of the pool through host MCP.</td></tr>
+            <tr><td>Guest bearer</td><td>The backend computes HMAC-SHA256 over the container ID using <code>.cua-secret</code> or <code>CUA_TOKEN_SECRET</code>. The container receives the result as <code>CUA_ENV_TOKEN</code>. Direct guest clients use the token from create or detail.</td></tr>
+            <tr><td>Viewer ticket</td><td>A short-lived ticket authorizes a viewer session. Use the <a href="#open-tile">wall detail link</a> for a bookmark.</td></tr>
+          </tbody>
+        </table>
+        <p>Derived tokens stay out of the orchestration state file. Repository URLs and mount paths are saved, and the host journal records tool arguments and output summaries. Avoid credentials in clone URLs, commands and file contents sent through logged tools. Changing the derivation secret leaves existing guests with the old token. Recreate affected boxes after securing their outputs.</p>
+      </article>
+
+      <article id="api" data-group="Reference" data-title="API surface" data-symbol="code" data-keywords="rest,routes,endpoints,configuration">
+        <h1>API surface</h1>
+        <p>Use <code>http://127.0.0.1:3000</code> for the backend. Replace <code>:id</code> with the full sandbox ID and <code>:name</code> with a discovered tool name. Send JSON bodies with <code>Content-Type: application/json</code> and keep them within the backend’s 256 KiB limit.</p>
+
+        <h2 id="wall-api">Wall and service status</h2>
+        <p>The wall forwards <code>/api/*</code>. Send the bare health probe directly to sbox-b. A successful health response confirms that the HTTP service is reachable. Use the container list to test the runtime too.</p>
+        <table>
+          <thead><tr><th>Method and path</th><th>Response</th></tr></thead>
+          <tbody>
+            <tr><td><strong>GET</strong> /healthz</td><td><code>{"ok":true}</code></td></tr>
+            <tr><td><strong>GET</strong> /api/config</td><td>The cached <code>viewer</code> configuration.</td></tr>
+            <tr><td><strong>GET</strong> /api/containers</td><td><code>containers[]</code> with identity, runtime state, <code>kind</code>, <code>ready</code>, <code>active</code>, port data and optional <code>backref</code>.</td></tr>
+            <tr><td><strong>POST</strong> /api/containers</td><td>Starts a desktop. Optional top-level <code>cpus</code>, <code>memory</code> and image reference. 201 returns <code>id</code>, <code>state</code>, <code>mcpPort</code> and <code>quicPort</code>.</td></tr>
+            <tr><td><strong>GET</strong> /api/containers/:id</td><td>Runtime inspection in <code>{id, inspect}</code>.</td></tr>
+            <tr><td><strong>DELETE</strong> /api/containers/:id</td><td>Stops and removes the container. Returns its ID in <code>deleted</code>.</td></tr>
+            <tr><td><strong>GET</strong> /api/containers/:id/viewer</td><td>A fresh <code>url</code> for a ready desktop. The <a href="#viewer-origin">origin query</a> selects the listener. Ticket failures return 503.</td></tr>
+            <tr><td><strong>POST</strong> /api/containers/:id/snapshot</td><td>Best-effort capture. Returns host <code>path</code> and <code>timestamp</code>, or 501.</td></tr>
+            <tr><td><strong>GET</strong> /api/containers/:id/thumb</td><td>Latest stored PNG with <code>Cache-Control: no-cache</code>, or 404.</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="pool-api">Orchestration lifecycle</h2>
+        <p>All paths in this table start with <code>/api/orchestration</code>. The <a href="#orchestration-contract">orchestration contract</a> describes validation, state transitions and response fields.</p>
+        <table>
+          <thead><tr><th>Method and suffix</th><th>Response</th></tr></thead>
+          <tbody>
+            <tr><td><strong>GET</strong> /healthz</td><td>Service name, <code>ok</code>, <code>ready</code> and the number of <code>tracked</code> records.</td></tr>
+            <tr><td><strong>POST</strong> /sandboxes</td><td>202 with the initial detail and token. Startup runs asynchronously.</td></tr>
+            <tr><td><strong>GET</strong> /sandboxes</td><td>Tracked <code>sandboxes[]</code>, newest first, without tokens.</td></tr>
+            <tr><td><strong>GET</strong> /sandboxes/:id</td><td>Reconciled detail including the token, transitions and any error.</td></tr>
+            <tr><td><strong>DELETE</strong> /sandboxes/:id</td><td>200 with the deleted ID, state and retained volumes. Unknown IDs return 404.</td></tr>
+          </tbody>
+        </table>
+
+        <h2 id="agent-api">Guest driver routes</h2>
+        <p>Append a suffix to <code>/api/orchestration/sandboxes/:id</code>. The driver accepts one operation per request. All six routes require a tracked, ready sandbox.</p>
+        <table>
+          <thead><tr><th>Method and suffix</th><th>Operation</th></tr></thead>
+          <tbody>
+            <tr><td><strong>GET</strong> /mcp/tools</td><td>Discover spacesd desktop tools on a headed guest.</td></tr>
+            <tr><td><strong>POST</strong> /mcp/tools/:name</td><td>Call a desktop tool with optional <code>arguments</code>.</td></tr>
+            <tr><td><strong>POST</strong> /mcp/rpc</td><td>Forward a method to spacesd.</td></tr>
+            <tr><td><strong>GET</strong> /exec/tools</td><td>Discover the running execd’s tool schemas.</td></tr>
+            <tr><td><strong>POST</strong> /exec/tools/bash</td><td>Run one <a href="#bash">Bash command</a> with <code>arguments.command</code>.</td></tr>
+            <tr><td><strong>POST</strong> /exec/rpc</td><td>Forward a method to execd. Use <code>tools/call</code> here for <code>read</code> and <code>write</code>.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="api-errors">Parse the right error shape</h3>
+        <p>Wall handlers return an <code>error</code> string. Orchestration and driver errors contain <code>error.code</code>, <code>error.message</code> and sometimes <code>error.details</code>. For a host MCP reply check JSON-RPC <code>error</code> before inspecting <code>result.isError</code>.</p>
+        <pre data-label="HTTP 400 · unrecognized create field" data-json>{
+  "error": {
+    "code": "unknown_field",
+    "message": "Unknown field(s): cpus",
+    "details": {"fields": ["cpus"]}
+  }
+}</pre>
+        <p>In this example, move <code>cpus</code> inside <code>resources</code>. For <code>invalid_field</code>, read all entries in <code>details.errors</code> before resubmitting.</p>
+
+        <h2 id="journal">Host tools and journal</h2>
+        <p><code>POST /mcp</code> is the <a href="#host-mcp">host MCP server</a>. It requires a host bearer and accepts JSON-RPC 2.0. The separate gateway forwards this endpoint only. Send journal requests to the local backend.</p>
+        <pre data-label="Shell · read the first available journal entries">curl -fsS 'http://127.0.0.1:3000/api/journal?after=0' \
+  | jq '{head, entries: [.entries[] | {seq,at,tool,ok,durationMs}]}'</pre>
+        <p><code>GET /api/journal?after=&lt;seq&gt;</code> returns up to 500 entries with larger sequence numbers, plus the latest sequence as <code>head</code>. Advance by the last entry received so a backlog can span multiple requests. The backend retains 2,000 entries in memory. Sequence numbers restart with the process.</p>
+
+        <h2 id="configuration">Configuration and defaults</h2>
+        <p>Set variables on the service that reads them. The wall and backend run in separate processes, so changing the backend port also means updating the wall’s upstream address.</p>
+        <table>
+          <thead><tr><th>Backend variable</th><th>Default or purpose</th></tr></thead>
+          <tbody>
+            <tr><td>HOST / PORT</td><td><code>127.0.0.1</code> and <code>3000</code>.</td></tr>
+            <tr><td>SBOX_ROOT</td><td>Working directory. Anchors default paths for configuration, tokens, certificates and state.</td></tr>
+            <tr><td>SANDBOX_RUNTIME</td><td>First available <code>container</code>, <code>podman</code> or <code>docker</code>.</td></tr>
+            <tr><td>SANDBOX_IMAGE</td><td><code>alpine-desktop:spacesd</code></td></tr>
+            <tr><td>SANDBOX_IMAGE_HEADLESS</td><td><code>alpine-sandbox:headless</code></td></tr>
+            <tr><td>SANDBOX2_CONFIG_FILE</td><td><code>config.yaml</code> with <a href="#viewer-config">viewer settings</a>.</td></tr>
+            <tr><td>ORCHESTRATION_STATE_FILE</td><td><code>tmp/orchestration-state.json</code></td></tr>
+            <tr><td>SBOX_SNAPSHOT_DIR</td><td><code>/tmp/sandbox2-snapshots</code></td></tr>
+            <tr><td>SBOX_CREATE_TIMEOUT_MS</td><td>150000 ms for the host MCP create wait.</td></tr>
+            <tr><td>MCP_DRIVER_TIMEOUT_MS</td><td>30000 ms per upstream MCP operation including its handshake.</td></tr>
+            <tr><td>SBOX_LAN_TOKEN</td><td>Overrides the host MCP token file.</td></tr>
+            <tr><td>CUA_TOKEN_SECRET</td><td>Overrides the secret used to derive guest tokens.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="proxy-settings">Wall and gateway settings</h3>
+        <p>The wall reads <code>SANDBOX_API_ORIGIN</code> and <code>SANDBOX_AJCS_ORIGIN</code> for its <a href="#wall-server">two forwarding routes</a>. The gateway uses <code>SBOX_LAN_BIND</code> (default <code>127.0.0.1:7777</code>) and <code>SBOX_UPSTREAM</code> (default <code>127.0.0.1:3000</code>).</p>
+      </article>
+
+      <article id="troubleshooting" data-group="Reference" data-title="Troubleshooting" data-symbol="help" data-keywords="diagnostics,errors,debug,logs">
+        <h1>Troubleshooting</h1>
+        <p>Start with the smallest failing request. The backend can answer a health check when the container runtime is unavailable, and a live tile can have a broken media session.</p>
+
+        <h2 id="poll-failure">The wall stays red or empty</h2>
+        <pre data-label="Shell · check each connection">curl -fsS http://127.0.0.1:3000/healthz
+curl -fsS http://127.0.0.1:3000/api/containers
+curl -fsS http://127.0.0.1:3010/api/containers</pre>
+        <ol>
+          <li>If the first request fails, check the sbox-b terminal for a bind error. Confirm <code>HOST</code> and <code>PORT</code>. When launching through Cargo, specify <code>cargo run --bin sbox-b</code> because this package builds two binaries.</li>
+          <li>If the second fails, check the runtime printed at startup. With Podman, run <code>podman ps</code> and <code>podman images</code> as the same host user. An empty list is normal before the first create. Compare the running tags with <a href="#configuration">both configured image names</a>.</li>
+          <li>If only the last fails, check the sbox-a terminal. A <code>502 proxy_unreachable</code> usually means the wall cannot connect to <code>SANDBOX_API_ORIGIN</code>. If it never built, verify <code>vendor/rustex1</code> resolves to the kit and dev server.</li>
+        </ol>
+
+        <h2 id="boot-failure">A sandbox never becomes ready</h2>
+        <p>Set <code>id</code> to the full tracked ID. Look for the last completed transition, then check the guest logs if the container exists. This command filters out the detail token.</p>
+        <pre data-label="Shell · inspect a tracked sandbox">pool=http://127.0.0.1:3000/api/orchestration/sandboxes
+curl -fsS "$pool/$id" | jq '{
+  kind, state, error, transitions, mcpPort, execPort,
+  repos: [.repos[] | {path,cloned,error}]
+}'
+podman logs --tail 40 "$id"</pre>
+        <h3 id="boot-errors">Identify the failing step</h3>
+        <table>
+          <thead><tr><th>Last signal</th><th>Next check</th></tr></thead>
+          <tbody>
+            <tr><td><code>volume_failed</code></td><td>Inspect the named volume and the runtime’s storage error. Confirm the engine and user match the ones that created it.</td></tr>
+            <tr><td><code>create_failed</code></td><td>Confirm the local tag exists, every bind source is present, and the runtime accepts the requested devices and user namespace.</td></tr>
+            <tr><td><code>start_failed</code></td><td>Read <code>error.message</code> first. The backend attempts to stop and remove a container that fails to start.</td></tr>
+            <tr><td><code>cloning</code></td><td>Clones are sequential and noninteractive. Each exec attempt has a 180-second budget. Check guest access to the remote, its credentials and the branch or tag.</td></tr>
+            <tr><td><code>readiness_timeout</code></td><td>The backend polls every 500 ms for up to 120 seconds after cloning. Check the published port for the <a href="#guest-ports">correct service</a>. For headless guests probe execd, even if the message mentions spacesd.</td></tr>
+          </tbody>
+        </table>
+        <p>If the record is already ready but the checkout is missing, inspect <code>repos[].cloned</code> and <code>repos[].error</code>. Inside the guest, a Git URL using localhost points back into the sandbox.</p>
+
+        <h2 id="blank-screen">A live desktop has no picture</h2>
+        <p>First check <code>kind</code>. A headless tile has no viewer. For a headed box, try a new <a href="#viewer-ticket">viewer ticket</a> and compare the returned origin with the addresses that actually bound at startup.</p>
+        <h3 id="frame-errors">The viewer opens alone but the frame is blank</h3>
+        <p>Check <code>GET /api/config</code> for the viewer host and port. A URL containing port 0 indicates missing or invalid configuration. Check the certificate on the HTTPS listener and look for a <code>frame-ancestors</code> error in the browser console. Include the embedding origin in <code>viewer.ancestors</code> and restart the backend.</p>
+        <h3 id="codec-errors">The stream reports “no acceptable codec”</h3>
+        <p>Use loopback HTTP or verified HTTPS so <code>VideoDecoder</code> is available in a compatible browser. The desktop build script also patches the viewer’s fallback to include BGRA. If the guest reports “no desktop provider,” rebuild spacesd with <code>./desktop/build-spacesd.sh</code>, rebuild the <a href="#first-desktop">headed image</a> and recreate the box. The script enables desktop support for the Alpine musl build.</p>
+        <h3 id="audio-errors">The canvas stays black and reconnects</h3>
+        <p>Look for <code>pipewire socket missing</code> in the guest log. The viewer normally requests audio when opening media. To test without an audio track, append <code>&amp;audio=none</code> to the ticket fragment of a fresh URL. <code>audio=off</code> only mutes playback. If video starts without audio, check <code>desktop/start-audio.sh</code> and the PipeWire devices.</p>
+
+        <h2 id="failed-tools">A tool fails or affects another box</h2>
+        <ul>
+          <li><strong>No active sandbox.</strong> Call <code>sandbox_list</code>, choose a ready ID and pass it to <code>sandbox_use</code>. If multiple clients share the backend, switch the job to <a href="#driver">ID-based requests</a>.</li>
+          <li><strong>401 Unauthorized.</strong> Verify which endpoint you called. Host MCP uses the pool token. A direct guest connection needs that sandbox’s token.</li>
+          <li><strong>404 on a visible tile.</strong> Check that the full ID appears in the orchestration list. For file tools use <code>…/exec/rpc</code>. Only Bash has a dedicated exec tool POST.</li>
+          <li><strong>409 on a ready record.</strong> Check <code>error.details</code> for <code>healthOk: false</code>, <code>execUnavailable</code> or <code>guiUnavailable</code>. A cached readiness result can outlast a guest service.</li>
+          <li><strong>502 from the driver.</strong> On a headed guest inspect <code>/tmp/runtime-desktop/execd.log</code> for shell failures. If the guest rejected a derived token after a secret change, save the work and recreate the guest.</li>
+          <li><strong>504 after a write.</strong> Read the target before retrying. A driver timeout leaves the outcome unknown. For future calls, set a shorter guest timeout or allow a longer <a href="#driver-deadline">driver deadline</a>.</li>
+        </ul>
+
+        <h2 id="missing-artifact">A command succeeded but the file is missing</h2>
+        <p>Check <code>result.isError</code> and <code>structuredContent.exit_code</code> even after HTTP 200. In the same guest, run <code>pwd</code>, <code>id</code> and <code>ls -ld /artifacts</code> to verify the working directory, user and mount permissions. Look for a relative output path, a read-only bind or a root-owned volume.</p>
+        <p>After deletion, reconnect a new sandbox to the same named volume or inspect the host bind directory. Files written only to the removed container’s private filesystem cannot be recovered through the API.</p>
+      </article>
+
+      <nav id="outline" aria-label="On this page" hidden></nav>
+      <nav id="pager" aria-label="Adjacent chapters"></nav>
+    </div>
+  </main>
+</div>
+<dialog id="search" aria-label="Search documentation">
+  <div class="query" data-icon="search">
+    <input id="query" type="search" placeholder="Search topics, commands and errors…" aria-label="Search all chapters" role="combobox" aria-controls="results" aria-expanded="true" aria-autocomplete="list" autocomplete="off" spellcheck="false">
+    <button aria-label="Close search"><kbd>Esc</kbd></button>
+  </div>
+  <div id="results" role="listbox" aria-label="Search results"></div>
+  <div id="status" role="status"></div>
+</dialog>
+<dialog id="zoom-view" aria-label="Enlarged screenshot">
+  <button class="square" data-icon="close" aria-label="Close screenshot"></button>
+  <img alt="">
+</dialog>
+<script>
+(() => {
+  const $ = selector => document.querySelector(selector)
+  const all = selector => Array.from(document.querySelectorAll(selector))
+  const el = (tag, text, cls) => {
+    const node = document.createElement(tag)
+    if (text) node.textContent = text
+    if (cls) node.className = cls
+    return node
+  }
+  const icons = {
+    monitor:'M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM12 18v3m-5 0h10',
+    plug:'M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0ZM12 18v4',
+    code:'M7 6l-6 6 6 6m10-12 6 6-6 6M14 4l-4 16',
+    search:'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0Zm-2 6 6 6',
+    close:'M6 6l12 12M6 18 18 6',
+    menu:'M3 6h18M3 12h18M3 18h18',
+    arrow:'M3 12h17m-7-7 7 7-7 7',
+    sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4',
+    moon:'M20.8 14A9 9 0 0 1 10 3.2a9 9 0 1 0 10.8 10.8Z',
+    book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5Q17 3 12 6v14',
+    layout:'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM2 9h20M8 9v11',
+    rocket:'M8 16c0-6 6-13 13-13 0 7-7 13-13 13ZM9 10H5l-3 4 6 .5m6-.5v5l-4 3-.5-6M6 18l-3 3M16 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+    shield:'M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8.5 12l2.5 2.5 5-5',
+    box:'M12 2 2 7.5v10L12 23l10-5.5v-10ZM2 7.5 12 13l10-5.5M12 13v10M7 5l10 5',
+    terminal:'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM6 9l3 3-3 3m6 0h5',
+    workflow:'M9 2h6v6H9ZM2 16h6v6H2Zm14 0h6v6h-6Zm-4-8v4m-7 4v-4h14v4',
+    layers:'M12 2 2 7l10 5 10-5ZM2 12l10 5 10-5M2 17l10 5 10-5',
+    blocks:'M3 3h7v7H3Zm11 0h7v7h-7ZM3 14h7v7H3Zm11 0h7v7h-7Z',
+    help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM9 9a3 3 0 1 1 4 2.8q-1 .3-1 2M12 17h.1',
+    copy:'M9 9h12v12H9ZM15 6V3H3v12h3',
+    check:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM7 12l3 3 7-7',
+    info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v6m0-10v.3',
+    warn:'M12 2 1 21h22ZM12 10v4m0 3h.1'
+  }
+  function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','svg')
+    svg.setAttribute('class','icon')
+    svg.setAttribute('viewBox','0 0 24 24')
+    svg.setAttribute('aria-hidden','true')
+    const path = document.createElementNS(svg.namespaceURI,'path')
+    path.setAttribute('d',icons[name])
+    svg.append(path)
+    return svg
+  }
+  function link(id, label, cls) {
+    const a = el('a',label,cls)
+    a.href = '#' + id
+    return a
+  }
+  all('[data-icon]').forEach(node => node.prepend(icon(node.dataset.icon)))
+  all('.note').forEach(node => node.prepend(icon(node.classList[1] || 'info')))
+  const theme = $('#theme')
+  function updateTheme() {
+    const dark = document.documentElement.dataset.theme === 'dark'
+    theme.replaceChildren(icon(dark ? 'sun' : 'moon'))
+    theme.title = dark ? 'Use light theme' : 'Use dark theme'
+    theme.setAttribute('aria-label',theme.title)
+  }
+  theme.onclick = () => {
+    const root = document.documentElement
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'
+    try { localStorage.setItem('sandbox.docs.theme', root.dataset.theme) } catch {}
+    updateTheme()
+  }
+  updateTheme()
+
+  const articles = all('article')
+  const chapters = []
+  const entries = []
+  const nav = $('#nav')
+  const outline = $('#outline')
+  const pager = $('#pager')
+  let group = ''
+  for (const article of articles) {
+    const { title, symbol, group: category } = article.dataset
+    if (category !== group) {
+      group = category
+      nav.append(el('div',group,'group'))
+    }
+    const item = link(article.id,title)
+    item.prepend(icon(symbol))
+    nav.append(item)
+    const headings = Array.from(article.querySelectorAll('h2'))
+    chapters.push({article, item, headings, title})
+    let entry
+    for (const node of article.querySelectorAll('h1,h2,h3,p,li,tr,pre,figcaption,.path,.note')) {
+      if (node.matches('h1,h2,h3')) {
+        const keywords = node.matches('h1') ? (article.dataset.keywords || '').toLowerCase().split(',') : []
+        entry = {title, group, name:node.matches('h1') ? title : node.textContent.trim(), id:node.id || article.id, body:'', keywords}
+        entries.push(entry)
+      } else {
+        const content = node.cells ? Array.from(node.cells, cell => cell.textContent).join(' ') : node.textContent
+        entry.body += ' ' + (node.dataset.label || '') + ' ' + content
+      }
+    }
+    if (article.id !== 'overview') {
+      const crumb = el('div',null,'crumbs')
+      const home = link('overview','Docs')
+      home.prepend(icon('book'))
+      crumb.append(home,' / ',category)
+      article.prepend(crumb)
+      const contents = el('details',null,'contents')
+      contents.append(el('summary','On this page'))
+      for (const h of headings) contents.append(link(h.id,h.textContent))
+      headings[0].before(contents)
+    }
+    for (const heading of article.querySelectorAll('h2,h3')) {
+      const anchor = link(heading.id,'#','permalink')
+      anchor.setAttribute('aria-label','Link to ' + heading.textContent)
+      heading.append(anchor)
+    }
+  }
+
+  const sidebar = $('#sidebar')
+  const menu = $('#menu')
+  const compact = matchMedia('(max-width:910px)')
+  function drawer(open) {
+    document.body.classList.toggle('open',open)
+    menu.setAttribute('aria-expanded',String(open))
+    $('main').inert = $('header').inert = $('.skip').inert = open
+    if (open) {
+      $('#dismiss').focus()
+      $('#nav [aria-current]').scrollIntoView({block:'nearest'})
+    }
+    else if (compact.matches) menu.focus()
+  }
+  menu.onclick = () => drawer(true)
+  $('#dismiss').onclick = $('.shade').onclick = () => drawer(false)
+  compact.onchange = () => {
+    if (document.body.classList.contains('open')) drawer(false)
+  }
+
+  const slides = all('.switch button')
+  $('.switch').hidden = false
+  function selectSlide(id) {
+    for (const btn of slides) {
+      const target = btn.getAttribute('aria-controls')
+      btn.setAttribute('aria-pressed',String(target === id))
+      document.getElementById(target).hidden = target !== id
+    }
+  }
+  for (const btn of slides) btn.onclick = () => selectSlide(btn.getAttribute('aria-controls'))
+  selectSlide('wall-shot')
+  const viewer = $('#zoom-view')
+  all('.shot').forEach(img => {
+    const zoom = el('button',null,'zoom')
+    zoom.setAttribute('aria-label','Enlarge screenshot. ' + img.alt)
+    img.before(zoom)
+    zoom.append(img)
+    zoom.onclick = () => {
+      $('#zoom-view img').src = img.src
+      $('#zoom-view img').alt = img.alt
+      viewer.showModal()
+    }
+  })
+  viewer.onclick = () => viewer.close()
+
+  let current = 0
+  let sections = []
+  function trackHeading() {
+    if (!outline.offsetWidth || !sections.length) return
+    let selected = 0
+    sections.forEach(({heading},i) => {
+      if (heading.getBoundingClientRect().top < 130) selected = i
+    })
+    if (scrollY + innerHeight >= document.documentElement.scrollHeight - 2) selected = sections.length - 1
+    sections.forEach(({a},i) => {
+      if (i === selected) a.setAttribute('aria-current','location')
+      else a.removeAttribute('aria-current')
+    })
+  }
+  function route() {
+    const dest = document.getElementById(location.hash.slice(1))
+    if (search.open) search.close()
+    if (viewer.open) viewer.close()
+    if (dest && slides.some(btn => btn.getAttribute('aria-controls') === dest.id)) selectSlide(dest.id)
+    const article = dest?.closest('article') || articles[0]
+    current = articles.indexOf(article)
+    if (document.body.classList.contains('open')) drawer(false)
+    for (const page of chapters) {
+      page.article.hidden = page.article !== article
+      if (page.article === article) page.item.setAttribute('aria-current','page')
+      else page.item.removeAttribute('aria-current')
+    }
+    const {title,item,headings} = chapters[current]
+    const contents = article.querySelector('.contents')
+    if (contents) contents.open = false
+    document.title = current ? title + ' · Sandbox docs' : 'Sandbox documentation'
+    if (item.offsetTop < sidebar.scrollTop || item.offsetTop + item.offsetHeight > sidebar.scrollTop + sidebar.clientHeight) {
+      sidebar.scrollTop = item.offsetTop - sidebar.clientHeight / 2
+    }
+    outline.hidden = !current
+    outline.replaceChildren(el('strong','On this page'))
+    sections = headings.map(heading => {
+      const a = link(heading.id,heading.firstChild.textContent)
+      outline.append(a)
+      return {heading,a}
+    })
+    pager.replaceChildren()
+    for (const step of [-1,1]) {
+      const page = chapters[current + step]
+      if (!page) continue
+      const a = link(page.article.id,page.title,step === 1 ? 'next' : 'prev')
+      a.prepend(el('small',step === 1 ? 'Next →' : '← Previous'))
+      pager.append(a)
+    }
+    const target = dest && article.contains(dest) && dest !== article && !dest.closest('svg') ? dest : article.querySelector('h1')
+    target.tabIndex = -1
+    target.focus({preventScroll:true})
+    if (target.tagName === 'H1') window.scrollTo(0,0)
+    else target.scrollIntoView({block:'start'})
+    trackHeading()
+  }
+  window.addEventListener('scroll',trackHeading,{passive:true})
+  window.addEventListener('resize',trackHeading)
+  window.addEventListener('hashchange',route)
+  document.addEventListener('click',event => {
+    const a = event.target.closest('a[href^="#"]')
+    if (!a || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    if (a.hash === '#content') {
+      event.preventDefault()
+      $('main').focus({preventScroll:true})
+      return
+    }
+    if (a.hash === location.hash) {
+      event.preventDefault()
+      route()
+    }
+  })
+
+  for (const pre of all('pre[data-label]')) {
+    const raw = pre.textContent
+    const box = el('figure',null,'snippet')
+    const caption = el('figcaption',pre.dataset.label)
+    const copy = el('button','Copy','copy')
+    copy.prepend(icon('copy'))
+    copy.setAttribute('aria-label','Copy ' + pre.dataset.label)
+    copy.setAttribute('aria-live','polite')
+    let reset
+    copy.onclick = async () => {
+      clearTimeout(reset)
+      try {
+        await navigator.clipboard.writeText(raw)
+        copy.replaceChildren(icon('check'),'Copied')
+      } catch {
+        const range = document.createRange()
+        range.selectNodeContents(pre)
+        const selection = getSelection()
+        selection.removeAllRanges()
+        selection.addRange(range)
+        copy.textContent = 'Selected · copy manually'
+      }
+      reset = setTimeout(() => copy.replaceChildren(icon('copy'),'Copy'),2400)
+    }
+    pre.tabIndex = 0
+    pre.before(box)
+    caption.append(copy)
+    box.append(caption,pre)
+    if (pre.matches('[data-json],[data-yaml]')) {
+      pre.replaceChildren()
+      const tokens = /"(?:[^"\\]|\\.)*"(?=\s*:)|"(?:[^"\\]|\\.)*"|^[ \t]*[\w-]+:/gm
+      let position = 0
+      for (const part of raw.matchAll(tokens)) {
+        pre.append(raw.slice(position,part.index),el('span',part[0],/^\s*:/.test(raw.slice(part.index + part[0].length)) || part[0].endsWith(':') ? 'key' : 'string'))
+        position = part.index + part[0].length
+      }
+      pre.append(raw.slice(position))
+    }
+  }
+
+  const search = $('#search')
+  const query = $('#query')
+  const results = $('#results')
+  const status = $('#status')
+  const find = $('#find')
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) $('#find kbd').textContent = '⌘ K'
+  for (const entry of entries) {
+    entry.body = entry.body.trim().replace(/\s+/g,' ')
+    entry.index = [entry.group,entry.title,entry.name,entry.body,...entry.keywords].join(' ').toLowerCase()
+  }
+  let cursor = 0
+  function highlight(node,source,term) {
+    const start = term ? source.toLowerCase().indexOf(term) : -1
+    if (start === -1) node.append(source)
+    else node.append(source.slice(0,start),el('mark',source.slice(start,start + term.length)),source.slice(start + term.length))
+  }
+  function choose(index,scroll) {
+    const list = results.children
+    if (!list.length) {
+      query.removeAttribute('aria-activedescendant')
+      return
+    }
+    cursor = (index + list.length) % list.length
+    for (const option of list) option.setAttribute('aria-selected',String(option === list[cursor]))
+    query.setAttribute('aria-activedescendant',list[cursor].id)
+    if (scroll) list[cursor].scrollIntoView({block:'nearest'})
+  }
+  function lookup() {
+    const q = query.value.trim().toLowerCase()
+    const terms = q.split(/\s+/)
+    const rank = entry => {
+      const heading = entry.name.toLowerCase()
+      return (heading === q || entry.keywords.includes(q) ? 100 : 0) +
+        (heading.split(/\W+/).includes(q) ? 48 : 0) + (heading.includes(q) ? 35 : 0) +
+        (entry.index.includes(q) ? 10 : 0) + terms.filter(t => heading.includes(t)).length * 4
+    }
+    const hits = q ? entries.filter(entry => terms.every(t => entry.index.includes(t))).sort((a,b) => rank(b)-rank(a))
+      : ['quickstart','wall','host-mcp','orchestration-contract','execution-contract','troubleshooting'].map(id => entries.find(e => e.id === id)).filter(Boolean)
+    results.replaceChildren()
+    hits.forEach((entry,i) => {
+      const option = link(entry.id)
+      option.id = 'match-' + i
+      option.tabIndex = -1
+      option.setAttribute('role','option')
+      const title = el('strong')
+      const term = entry.index.includes(q) ? q : terms[0]
+      highlight(title,entry.name,term)
+      option.append(title)
+      const at = q ? entry.body.toLowerCase().indexOf(term) : -1
+      if (at !== -1) {
+        const start = Math.max(0,at-45)
+        const fragment = (start ? '…' : '') + entry.body.slice(start,start+140) + (start+140 < entry.body.length ? '…' : '')
+        highlight(option,fragment,term)
+      } else option.append(entry.name === entry.title ? entry.group : entry.title)
+      option.onmousemove = () => { if (cursor !== i) choose(i,false) }
+      option.onclick = () => search.close()
+      results.append(option)
+    })
+    results.scrollTop = 0
+    choose(0,false)
+    status.textContent = !hits.length ? 'No results. Try a shorter phrase or a field name.' :
+      (q ? hits.length + (hits.length === 1 ? ' result' : ' results') : 'Suggested topics') + '  ·  ↑ ↓ to select  ·  Enter to open'
+  }
+  find.onclick = () => {
+    query.value = ''
+    lookup()
+    search.showModal()
+    query.focus()
+  }
+  query.oninput = lookup
+  query.onkeydown = event => {
+    if (event.isComposing) return
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      choose(cursor + (event.key === 'ArrowDown' ? 1 : -1),true)
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      results.children[cursor]?.click()
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      search.close()
+    }
+  }
+  $('#search button').onclick = () => search.close()
+  search.onclick = event => { if (event.target === search) search.close() }
+  document.addEventListener('keydown',event => {
+    if (event.defaultPrevented || event.isComposing || search.open || viewer.open) return
+    if (document.body.classList.contains('open')) {
+      if (event.key === 'Escape') drawer(false)
+      return
+    }
+    if (event.key === '/' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k')) {
+      event.preventDefault()
+      find.click()
+      return
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target.closest?.('button, input, a, pre, summary')) return
+    const step = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
+    if (step && articles[current+step]) location.hash = articles[current+step].id
+  })
+  route()
+})()
+</script>
+</body>
+</html>

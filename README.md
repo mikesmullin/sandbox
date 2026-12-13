@@ -363,3 +363,11 @@ The capture primitive is `get_desktop_state` — *"Capture the full display in
 the desktop action coordinate frame … use the returned PNG directly as the
 coordinate source for actions"*. `sandbox_screenshot` calls that, so the frame
 it returns is the one a click would be aimed against.
+
+## References
+
+- [chat / harness](https://github.com/mikesmullin/chat) — the conversation app that drives sandboxed sessions.
+- [factory](https://github.com/mikesmullin/factory) — the factory app whose runs use the sandbox.
+- [angela](https://github.com/mikesmullin/angela) — the conversation engine.
+- [agl](https://github.com/mikesmullin/agl) — the agent/model config layer.
+- [aigw](https://github.com/mikesmullin/aigw) — inference routing, model+runtime swapping, and GPU allocations.
