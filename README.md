@@ -4,6 +4,8 @@ The frontend half of **sbox**: a wall of live sandbox desktops, written in
 Rust and compiled to wasm. It owns no API logic — every `/api/*` call is
 forwarded to [`sbox-b`](../sbox-b).
 
+**📖 User guide:** <https://mikesmullin.github.io/sandbox/> — a self-contained tour of the whole sandbox project.
+
 ```
    edit app/**.rs ──► cargo build --target wasm32 ──► wasm-bindgen ──► web/pkg/*
         │                                                                  │
@@ -110,3 +112,11 @@ The kit is a submodule, so:
 git clone <this repo> && cd sbox-a
 git submodule update --init --recursive
 ```
+
+## References
+
+- [chat / harness](https://github.com/mikesmullin/chat) — the conversation app that drives sandboxed sessions.
+- [factory](https://github.com/mikesmullin/factory) — the factory app whose runs use the sandbox.
+- [angela](https://github.com/mikesmullin/angela) — the conversation engine.
+- [agl](https://github.com/mikesmullin/agl) — the agent/model config layer.
+- [aigw](https://github.com/mikesmullin/aigw) — inference routing, model+runtime swapping, and GPU allocations.
