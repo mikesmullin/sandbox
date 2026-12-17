@@ -109,7 +109,7 @@ pub async fn mint_viewer_ticket(
     token: &str,
     ttl_seconds: Option<u64>,
 ) -> Result<ViewerTicket, String> {
-    let mut message: Vec<u8> = Vec::new();
+    let mut message: Vec<u8> = vec![0x10, 0x03, 0x18, 0x01];
     if let Some(ttl) = ttl_seconds {
         let seconds = ttl.clamp(1, 86_400);
         let mut duration = vec![0x08u8];
