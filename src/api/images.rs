@@ -34,19 +34,11 @@ impl Kind {
     }
 
     pub fn parse_ref(name: &str) -> Result<(Kind, String), String> {
-        if let Some(k) = match name {
-            "headed" => Some(Kind::Headed),
-            "headless" => Some(Kind::Headless),
-            _ => None,
-        } {
-            return Ok((k, k.image()));
+        if !name.is_empty() && !name.starts_with('-') && !name.chars().any(char::is_whitespace) {
+            let kind = if name == Kind::Headed.image() { Kind::Headed } else { Kind::Headless };
+            return Ok((kind, name.to_string()));
         }
-        if is_image_reference(name) {
-            return Ok((Kind::Headless, name.to_string()));
-        }
-        Err(format!(
-            "image must be 'headed' or 'headless' (a kind), or an admin-built reference like sbox-video:latest (got {name:?})"
-        ))
+        Err(format!("invalid image reference {name:?}"))
     }
 
     pub fn of_image(reference: &str) -> Kind {
@@ -56,45 +48,6 @@ impl Kind {
             Kind::Headed
         }
     }
-}
-
-pub fn is_image_reference(reference: &str) -> bool {
-    let (name, tag) = match reference.split_once(':') {
-        Some((n, t)) => {
-            if !is_name_part(n) {
-                return false;
-            }
-            (n, Some(t))
-        }
-        None => (reference, None),
-    };
-    is_name_part(name) && tag.map_or(true, is_tag)
-}
-
-fn is_name_part(s: &str) -> bool {
-    (1..=128).contains(&s.len())
-        && s
-            .chars()
-            .next()
-            .map_or(false, |c| c.is_ascii_lowercase())
-        && s
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.' || c == '_')
-        && !s.starts_with('.')
-        && !s.ends_with('.')
-}
-
-fn is_tag(t: &str) -> bool {
-    (1..=128).contains(&t.len())
-        && t
-            .chars()
-            .next()
-            .map_or(false, |c| c.is_ascii_alphanumeric())
-        && t
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.' || c == '_')
-        && !t.starts_with('.')
-        && !t.ends_with('.')
 }
 
 pub fn all_images() -> Vec<String> {
