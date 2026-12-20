@@ -703,7 +703,7 @@ struct RpcCall {
 
 fn validate_rpc(body: &Value) -> Result<RpcCall, Response> {
     let obj = body.as_object().cloned().unwrap_or_default();
-    let allowed = ["method", "params", "id"];
+    let allowed = ["jsonrpc", "method", "params", "id"];
     let extra: Vec<String> = obj
         .keys()
         .filter(|k| !allowed.contains(&k.as_str()))
@@ -719,6 +719,11 @@ fn validate_rpc(body: &Value) -> Result<RpcCall, Response> {
     }
 
     let mut errors: Vec<String> = Vec::new();
+    if let Some(v) = obj.get("jsonrpc") {
+        if v.as_str() != Some("2.0") {
+            errors.push("jsonrpc must be \"2.0\" when present".into());
+        }
+    }
     let method = obj.get("method").and_then(Value::as_str).unwrap_or("");
     if method.trim().is_empty() || method.len() > 200 || method.chars().any(char::is_whitespace) {
         errors.push("method must be a non-empty string (no whitespace, ≤200 chars)".into());
