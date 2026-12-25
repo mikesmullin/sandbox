@@ -39,7 +39,7 @@ chown -R "$DESKTOP_USER":"$DESKTOP_USER" /home/desktop
 log "execd starting on 0.0.0.0:${EXEC_PORT}"
 exec su-exec "$DESKTOP_USER" bash -c '
   export HOME=/home/desktop
-  export EXECD_DEFAULT_CWD=/home/desktop
+  export EXECD_DEFAULT_CWD=/work
   export PORT="'"$EXEC_PORT"'"
   export CUA_ENV_TOKEN="$(cat /run/cua/env-token)"
   exec bun /opt/execd/index.mjs

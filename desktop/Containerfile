@@ -233,7 +233,11 @@ RUN chmod +x /usr/local/bin/start-desktop && \
 RUN find /home/desktop -name '._*' -delete 2>/dev/null; true
 RUN chown -R desktop:desktop /home/desktop/.config
 
+RUN mkdir -p /work && chown desktop:desktop /work
+
 EXPOSE 3211
 EXPOSE 3212/udp
+
+WORKDIR /work
 
 CMD ["/usr/local/bin/start-desktop"]

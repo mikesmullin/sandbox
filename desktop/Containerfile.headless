@@ -41,6 +41,10 @@ RUN chmod 0755 /opt/execd/index.mjs
 COPY entrypoint-headless.sh /usr/local/bin/start-headless
 RUN chmod +x /usr/local/bin/start-headless
 
+RUN mkdir -p /work && chown desktop:desktop /work
+
 EXPOSE 3213
+
+WORKDIR /work
 
 CMD ["/usr/local/bin/start-headless"]

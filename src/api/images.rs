@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-const DEFAULT_HEADED: &str = "alpine-desktop:spacesd";
-const DEFAULT_HEADLESS: &str = "alpine-sandbox:headless";
+const DEFAULT_HEADED: &str = "sbox-desktop:latest";
+const DEFAULT_HEADLESS: &str = "sbox-headless:latest";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

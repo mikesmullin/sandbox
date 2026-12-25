@@ -36,7 +36,7 @@ the host MCP tools act on when a client names none.
 
 ```bash
 ./desktop/build-spacesd.sh                        # 1. the guest daemon (once)
-podman build -t alpine-desktop:spacesd -f desktop/Containerfile desktop/
+podman build -t sbox-desktop:latest -f desktop/Containerfile desktop/
 cargo build && ./target/debug/sbox-b              # 2. the backend  :3000
 cd ../sbox-a && ./dev.sh                          # 3. the wall     :3010
 ```
@@ -124,8 +124,8 @@ name an arbitrary image is a much larger trust decision than picking a row of
 a matrix the host built itself, and this plane faces the LAN.
 
 ```bash
-podman build -t alpine-desktop:spacesd  -f desktop/Containerfile          desktop/
-podman build -t alpine-sandbox:headless -f desktop/Containerfile.headless desktop/
+podman build -t sbox-desktop:latest -f desktop/Containerfile          desktop/
+podman build -t sbox-headless:latest -f desktop/Containerfile.headless desktop/
 ```
 
 `SANDBOX_IMAGE` and `SANDBOX_IMAGE_HEADLESS` override the two tags.

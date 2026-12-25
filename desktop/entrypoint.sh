@@ -95,7 +95,7 @@ cat >/home/desktop/.gitconfig <<EOF
 EOF
 chown "$DESKTOP_USER:$DESKTOP_USER" /home/desktop/.gitconfig
 
-su-exec "$DESKTOP_USER" bash -c 'set -a; . /tmp/runtime-desktop/desktop.env; set +a; export EXECD_DEFAULT_CWD=/home/desktop; export CUA_ENV_TOKEN="$(cat /run/cua/env-token)"; export CUA_BROWSER_TOOLS=1; exec bun /opt/execd/index.mjs >>/tmp/runtime-desktop/execd.log 2>&1' &
+su-exec "$DESKTOP_USER" bash -c 'set -a; . /tmp/runtime-desktop/desktop.env; set +a; export EXECD_DEFAULT_CWD=/work; export CUA_ENV_TOKEN="$(cat /run/cua/env-token)"; export CUA_BROWSER_TOOLS=1; exec bun /opt/execd/index.mjs >>/tmp/runtime-desktop/execd.log 2>&1' &
 log "execd starting on 0.0.0.0:3213"
 
 su-exec "$DESKTOP_USER" env HOME="$HOME" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \

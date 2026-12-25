@@ -42,7 +42,7 @@ orchestration path falls through to the 2.1 handler unchanged).
   could double-fire a click); the driver sends the operation exactly once.
   Retrying is the CALLER's decision — see "Timeouts & idempotency".
 
-### Live-verified spacesd behavior (2026-10-10, `alpine-desktop:spacesd`)
+### Live-verified spacesd behavior (2026-10-10, `sbox-desktop:latest`)
 
 Probed against a real ready sandbox (two sandboxes, full handshake matrix):
 
@@ -318,7 +318,7 @@ facade**: `POST …/exec/tools/bash` with `{ "arguments": { "command": "…",
 (batch EXEC-2; the per-request handshake, minted token, and deadline all
 apply unchanged). For sandboxes with `execPort: null` the facade answers 409
 `execUnavailable` and the legacy fallback applies — one honest caveat
-verified live on 2026-10-10: **the execd-less `alpine-desktop:spacesd` GUI
+verified live on 2026-10-10: **the execd-less `sbox-desktop:latest` GUI
 surface ships NO exec/shell tool** (all 59 spacesd tools are
 GUI/browser/observation):
 

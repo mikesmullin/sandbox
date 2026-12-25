@@ -111,7 +111,7 @@ curl -s -X POST http://127.0.0.1:3000/api/orchestration/sandboxes \
   "execUrl": "http://127.0.0.1:57679/mcp",
   "repos": [{ "url": "https://github.com/octocat/Hello-World.git", "ref": "master", "cloned": false }],
   "createdAt": "2026-10-10T19:31:47.964Z",
-  "image": "alpine-desktop:spacesd",
+  "image": "sbox-desktop:latest",
   "cpus": 4,
   "memory": "2048M",
   "volumes": [{ "type": "volume", "name": "job-artifacts", "mount": "/artifacts", "mode": "rw", "created": false },
@@ -339,7 +339,7 @@ fixes requests in a single round-trip.
   can read everything and cannot alter the evidence; host tooling keeps
   full control. Write the run's durable record host-side — the guest (and
   the bind) die with the sandbox, the host dir does not.
-- **Verified live (2026-10-11, container CLI 1.5.0, `alpine-desktop:spacesd`):**
+- **Verified live (2026-10-11, container CLI 1.5.0, `sbox-desktop:latest`):**
   RO bind → guest `mount` shows `virtiofs on /evidence type virtiofs
   (ro,relatime)`; `cat` of a host canary file works through the exec
   facade; `echo x > /evidence/blocked.txt` fails with "Read-only file
