@@ -6,6 +6,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::containers;
+use super::screen;
 
 const MAX_HEAD: usize = 32 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -260,6 +261,31 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(mut client: S) {
                 eprintln!("[viewer] open {id}: {e}");
                 let _ = reply(&mut client, "502 Bad Gateway", &format!("{e}\n")).await;
             }
+        }
+        return;
+    }
+
+    if head.method == "GET" && tail == "/screen" {
+        let id = crate::http::server::percent_decode(id);
+        let key = head
+            .headers
+            .iter()
+            .find(|(k, _)| k == "sec-websocket-key")
+            .map(|(_, v)| v.clone());
+        let Some(key) = key else {
+            let _ = reply(&mut client, "426 Upgrade Required", "this is a WebSocket\n").await;
+            return;
+        };
+        if !screen::redeem(&id, query) {
+            let _ = reply(&mut client, "403 Forbidden", "the ticket is used, old or missing\n").await;
+            return;
+        }
+        let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key.as_bytes());
+        let response = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\n\r\n"
+        );
+        if client.write_all(response.as_bytes()).await.is_ok() {
+            screen::serve(client, head.leftover, &id).await;
         }
         return;
     }

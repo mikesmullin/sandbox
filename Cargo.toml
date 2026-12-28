@@ -24,6 +24,8 @@ rustls = { version = "0.23", default-features = false, features = ["std", "ring"
 rcgen = "0.13"
 sha2 = "0.10"
 hex = "0.4"
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 
 [profile.release]
 opt-level = 3

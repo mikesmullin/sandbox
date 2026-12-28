@@ -55,6 +55,8 @@ GET    /api/containers              list sandbox containers + readiness
 POST   /api/containers              create + start one
 DELETE /api/containers/:id          stop + delete
 GET    /api/containers/:id/viewer   mint a fresh viewer ticket → iframe URL
+GET    /api/containers/:id/screen   the desktop as a 480px JPEG (ETag / 304)
+POST   /api/containers/:id/screen   mint a one-use ticket → WebSocket URL, full size + input
 GET    /api/config                  the SPA's slice of config.yaml
 GET    /healthz
 ```
@@ -182,6 +184,34 @@ The viewer page's CSP allows the configured origin as a frame ancestor
 iframe it. Sandboxes created before an image rebuild keep the old CSP and stay
 loopback-only until recreated.
 
+### The JPEG screen
+
+A wall of many desktops is too heavy for the viewer above: each one is a video
+session. `/screen` is the light way to the same desktop (`src/api/screen.rs`):
+
+| | read-only | read-write |
+|---|---|---|
+| ask | `GET /api/containers/:id/screen` | `POST /api/containers/:id/screen?origin=…` → `{"url":"ws…/s/<sandbox>/screen?ticket=…"}` |
+| picture | 480px wide, one per second at most | 1:1, `viewer.fps` (default 15) at most |
+| connection | none: ask again with `If-None-Match`, 304 when nothing moved | one WebSocket |
+| input | none | mouse and keyboard, through `xdotool` |
+
+All viewers of a desktop share one capture per size, which starts with the first
+of them and ends a few seconds after the last. A screen that does not change
+sends nothing. The ticket works once, within 30 seconds, for its sandbox only.
+
+On the WebSocket each binary message is one JPEG. The next one comes after the
+client says `{"t":"ok"}`, so a slow client gets fewer pictures and never old
+ones. Input is one JSON object per message, with `x` and `y` in pixels of the
+desktop:
+
+```
+{"t":"move","x":10,"y":20}            {"t":"down","b":1,"x":10,"y":20}   {"t":"up","b":1,"x":10,"y":20}
+{"t":"wheel","dx":0,"dy":1,"x":10,"y":20}
+{"t":"keydown","key":"Enter"}         {"t":"keyup","key":"Enter"}        {"t":"text","s":"typed as it is"}
+{"t":"release"}                       every key and button comes up, as it does when the client leaves
+```
+
 ## Exposing it to the network
 
 `sbox-lan` is the gateway: it publishes **exactly `POST /mcp`** and nothing
@@ -214,6 +244,7 @@ sbox-b/
 │       ├── container_cli.rs      THE RUNTIME PORT — Apple `container` ⇄ podman
 │       ├── containers.rs         lifecycle, HMAC tokens, readiness, viewer URLs
 │       ├── handlers.rs           the wall plane
+│       ├── screen.rs             the desktop as JPEG: small to look at, full size to use
 │       ├── orchestration*.rs     AJCS lifecycle, validation, volumes, store
 │       ├── mcp_driver.rs         the two agent facades
 │       ├── spacesd.rs            gRPC-Web + hand-rolled protobuf (viewer tickets)

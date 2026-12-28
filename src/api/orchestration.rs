@@ -189,6 +189,7 @@ fn to_list_item(record: &Record) -> Value {
         "id": record.id,
         "state": record.state,
         "kind": record.kind.as_str(),
+        "error": record.error,
         "mcpPort": if record.kind.has_desktop() { json!(record.mcp_port) } else { Value::Null },
         "quicPort": if record.kind.has_desktop() { json!(record.quic_port) } else { Value::Null },
         "mcpUrl": if record.kind.has_desktop() { port_url(record.mcp_port) } else { Value::Null },

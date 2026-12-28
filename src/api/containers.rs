@@ -330,6 +330,14 @@ fn origin_is_local(origin: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
 }
 
+pub fn viewer_base(origin: &str) -> Option<String> {
+    match (crate::config::viewer_host(), crate::config::viewer_port()) {
+        (Some(host), Some(port)) if !origin_is_local(origin) => Some(format!("https://{host}:{port}")),
+        (Some(_), Some(port)) => Some(format!("http://127.0.0.1:{port}")),
+        _ => None,
+    }
+}
+
 fn viewer_url(id: &str, viewer_path: &str, origin: &str) -> String {
     let (path, fragment) = match viewer_path.split_once('#') {
         Some((path, fragment)) => (path, Some(fragment)),

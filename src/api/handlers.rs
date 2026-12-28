@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 
 use super::containers;
+use super::screen;
 use super::snapshots;
 use crate::config;
 use crate::http::{Request, Response};
@@ -38,6 +39,13 @@ pub async fn handle(req: Request) -> Response {
                 Ok(url) => Response::ok(json!({ "url": url })),
                 Err(e) => Response::error(503, e),
             }
+        }
+
+        ("GET", "containers", Some(id), Some("screen")) => screen::thumbnail(id, &req).await,
+
+        ("POST", "containers", Some(id), Some("screen")) => {
+            let origin = req.query.get("origin").map(String::as_str).unwrap_or("");
+            screen::open(id, origin).await
         }
 
         ("GET", "containers", Some(id), Some("thumb")) => match snapshots::read_snapshot(id) {
