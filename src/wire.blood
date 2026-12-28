@@ -1,0 +1,174 @@
+namespace sbox
+
+const CHUNK: u64 = 65_536
+const ROOM: u64 = 1_048_576
+const SEAL: u64 = 16_384
+
+pub struct End {
+    fd: Option<std.os.Fd>
+    tls: Option<tls.io.Stream>
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    sent: u64 = 0
+    ended: bool = false
+    dead: bool = false
+    shut: bool = false
+    reading: bool = true
+    writing: bool = false
+}
+
+pub fn End.plain(move fd: std.os.Fd) -> End { End { fd: .Some(move fd), tls: .None, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new() } }
+pub fn End.secure(move s: tls.io.Stream) -> End { End { fd: .None, tls: .Some(move s), rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new() } }
+
+pub fn End.close(move e: End) needs { std.sys.Net } {
+    let End { fd, tls: inner, rx: _, tx: _, sent: _, ended: _, dead: _, shut: _, reading: _, writing: _ } = move e
+    match move fd { .Some(f) => std.sys.Net.close_quiet(move f), .None => {} }
+    match move inner { .Some(s) => tls.io.Stream.close(move s), .None => {} }
+}
+
+priv fn End.keep(mut e: End, move s: tls.io.Stream) needs { std.sys.Net } {
+    match move std.mem.replace(mut e.tls, .Some(move s)) { .Some(old) => tls.io.Stream.close(move old), .None => {} }
+}
+
+priv fn End.raw(e: End) -> i32 {
+    match e.tls {
+        .Some(s) => s.borrow_fd().raw_fd()
+        .None => match e.fd { .Some(f) => f.borrow().raw_fd(), .None => -1 }
+    }
+}
+
+pub fn End.pending(e: End) -> u64 { e.tx.len() - e.sent }
+
+priv fn End.pull_once(mut e: End) -> bool needs { std.sys.Net } {
+    match move std.Option.take(mut e.tls) {
+        .Some(s) => {
+            let (next, flow) = tls.io.Stream.read(move s, mut e.rx)
+            e.keep(move next)
+            match flow {
+                .Moved { n: _ } => true
+                .Blocked => false
+                .Ended => { e.ended = true; false }
+                .Failed { error: _ } => { e.dead = true; false }
+            }
+        }
+        .None => {
+            let .Some(fd) = e.fd else { e.dead = true; return false }
+            match (try std.sys.Net.recv_upto(fd, mut e.rx, CHUNK)) {
+                .Ok(n) => { if n == 0 { e.ended = true }; n > 0 }
+                .Err(x) => { if x.kind is .WouldBlock { return false }; if x.is_interrupted() { return true }; e.dead = true; false }
+            }
+        }
+    }
+}
+
+pub fn End.pull(mut e: End) -> bool needs { std.sys.Net } {
+    let before = e.rx.len()
+    while !e.ended && !e.dead && e.rx.len() < ROOM { if !e.pull_once() { break } }
+    e.rx.len() > before
+}
+
+priv fn End.push_once(mut e: End) -> bool needs { std.sys.Net } {
+    match move std.Option.take(mut e.tls) {
+        .Some(s) => {
+            let to = if e.tx.len() - e.sent > SEAL { e.sent + SEAL } else { e.tx.len() }
+            let (next, flow) = tls.io.Stream.write(move s, e.tx.view_range(e.sent, to))
+            e.keep(move next)
+            match flow {
+                .Moved { n } => { e.sent += n; true }
+                .Blocked => false
+                .Ended => { e.dead = true; false }
+                .Failed { error: _ } => { e.dead = true; false }
+            }
+        }
+        .None => {
+            let .Some(fd) = e.fd else { e.dead = true; return false }
+            match (try std.sys.Net.send_from(fd, e.tx, e.sent)) {
+                .Ok(n) => { e.sent += n; true }
+                .Err(x) => { if x.kind is .WouldBlock { return false }; if x.is_interrupted() { return true }; e.dead = true; false }
+            }
+        }
+    }
+}
+
+pub fn End.push(mut e: End) -> bool needs { std.sys.Net } {
+    let before = e.sent
+    while !e.dead && e.sent < e.tx.len() { if !e.push_once() { break } }
+    let moved = e.sent > before
+    if e.sent == e.tx.len() && e.sent > 0 { e.tx.clear(); e.sent = 0 }
+    match move std.Option.take(mut e.tls) {
+        .Some(s) => {
+            if s.wants_write() { if tls.io.Stream.flush(mut s) is .Failed { .. } { e.dead = true } }
+            e.keep(move s)
+        }
+        .None => {}
+    }
+    moved
+}
+
+priv fn End.sealed(e: End) -> bool { match e.tls { .Some(s) => s.wants_write(), .None => false } }
+
+pub fn End.drained(e: End) -> bool { e.pending() == 0 && !e.sealed() }
+
+pub fn End.half_close(mut e: End) needs { std.sys.Net } {
+    if e.shut { return }
+    e.shut = true
+    if e.fd is .Some(fd) { if (try std.sys.Net.shutdown_write(fd)) is .Err(_) { e.dead = true } }
+}
+
+pub fn End.join(mut e: End, mut p: std.sys.Poller, token: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Poll.register(mut p, e.raw(), std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))?
+    e.reading = true
+    e.writing = false
+}
+
+pub fn End.settle(mut e: End, mut p: std.sys.Poller) needs { std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Poll.modify(mut p, e.raw(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+}
+
+pub fn End.arm(mut e: End, mut p: std.sys.Poller, token: u64, room: bool) needs { std.sys.Poll } {
+    let read = room && !e.ended && !e.dead
+    let write = !e.dead && !e.drained()
+    if read == e.reading && write == e.writing { return }
+    let want = std.sys.Interest.empty()
+    if read { want = want.with(.Readable) }
+    if write { want = want.with(.Writable) }
+    let known = e.reading || e.writing
+    let done = try {
+        if want.is_empty() { std.sys.Poll.deregister(mut p, e.raw())? }
+        else if known { std.sys.Poll.modify(mut p, e.raw(), std.sys.Token { raw: token }, want)? }
+        else { std.sys.Poll.register(mut p, e.raw(), std.sys.Token { raw: token }, want)? }
+    }
+    if done is .Err(_) { e.dead = true }
+    e.reading = read
+    e.writing = write
+}
+
+pub fn turn(mut p: std.sys.Poller, timeout_ns: u64) -> Vec<std.sys.PollEvent> needs { std.sys.Poll } {
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = try std.sys.Poll.wait(mut p, mut events, .Some(timeout_ns))
+    events
+}
+
+pub fn End.await_input(mut e: End, mut p: std.sys.Poller, deadline: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while true {
+        if e.pull() || e.ended || e.dead { return true }
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        e.arm(mut p, 1, true)
+        let _ = turn(mut p, deadline - now)
+    }
+    false
+}
+
+pub fn End.finish(mut e: End, mut p: std.sys.Poller, deadline: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while true {
+        let _ = e.push()
+        if e.dead { return false }
+        if e.drained() { return true }
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        e.arm(mut p, 1, false)
+        let _ = turn(mut p, deadline - now)
+    }
+    false
+}

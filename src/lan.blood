@@ -1,0 +1,163 @@
+namespace sbox.lan
+
+const UPSTREAM_MS: u64 = 300_000
+const CLIENT_MS: u64 = 30_000
+const MAX_LAN_BODY: u64 = 1_048_576
+const WORKERS: u64 = 64
+
+struct Options { bind: str, upstream: str }
+struct Call { method: str, path: str, headers: Vec<(str, str)>, body: Vec<u8> }
+
+const HELP: str = "sbox-lan — expose only POST /mcp to the LAN\n\n--lan                bind 0.0.0.0:7777\n--bind <addr:port>   bind an explicit address\n--upstream <a:p>     the sbox-b backend (default 127.0.0.1:3000)"
+
+fn options() -> Option<Options> needs { std.sys.Env } {
+    let argv = std.os.args()
+    let bind = std.sys.Env.var("SBOX_LAN_BIND") ?? "127.0.0.1:7777"
+    let upstream = std.sys.Env.var("SBOX_UPSTREAM") ?? "127.0.0.1:3000"
+    let i: u64 = 0
+    while i < argv.len() {
+        match argv[i] {
+            "--lan" => { bind = "0.0.0.0:7777" }
+            "--bind" => { i += 1; if argv.get_cloned(i) is .Some(v) { bind = v.clone() } }
+            "--upstream" => { i += 1; if argv.get_cloned(i) is .Some(v) { upstream = v.clone() } }
+            "-h" | "--help" => return .None
+            _ => {}
+        }
+        i += 1
+    }
+    .Some(Options { bind, upstream })
+}
+
+fn split_address(text: str) -> (str, u16) fails { std.sys.IoError } {
+    let .Ok(p) = (try std.text.rsplit_once(text, ":")) else { fail sbox.io_fault(.Invalid, "invalid socket address") }
+    let n: Option<u64> = try std.text.parse_u64(p.after)
+    let port = n ?? 65_536
+    if port > 65_535 { fail sbox.io_fault(.Invalid, "invalid port value") }
+    (std.text.trim_matches(p.before, "[]").clone(), port.to_u16())
+}
+
+fn reason(status: u64) -> str {
+    match status {
+        202 => "Accepted"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        500 => "Internal Server Error"
+        502 => "Bad Gateway"
+        _ => "OK"
+    }
+}
+
+fn answer(mut l: sbox.Link, status: u64, headers: Vec<(str, str)>, body: [u8]) needs { sbox.Sys } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(body.len() + 512)
+    out.push_str("HTTP/1.1 $status ${reason(status)}\r\n")
+    for (k, v) in headers { out.push_str("$k: $v\r\n") }
+    out.push_str("content-length: ${body.len()}\r\nconnection: close\r\n\r\n")
+    out.push_bytes(body)
+    l.put(out, sbox.after_ms(CLIENT_MS))?
+}
+
+fn turn_away(mut l: sbox.Link, status: u64, code: str, message: str) needs { sbox.Sys } fails { std.sys.IoError } {
+    let body = sbox.jo([("error", sbox.jo([("code", sbox.js(code)), ("message", sbox.js(message))]))]).encode()
+    answer(mut l, status, [("content-type", "application/json")], body)?
+}
+
+fn pairs(lines: [str]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in lines { if (try std.text.split_once(line, ":")) is .Ok(p) { out.push((std.text.lower(p.before.trim()), p.after.trim().clone())) } }
+    out
+}
+
+fn read_call(mut l: sbox.Link) -> Call needs { sbox.Sys } fails { std.sys.IoError } {
+    let end: u64 = 0
+    while end == 0 {
+        if sbox.head_end(l.rx, 0) is .Some(at) { end = at }
+        else {
+            if l.rx.len() > sbox.MAX_HEAD { fail sbox.io_fault(.Invalid, "request head too large") }
+            if l.fill(sbox.after_ms(CLIENT_MS))? == 0 { fail sbox.io_fault(.UnexpectedEof, "no request") }
+        }
+    }
+    let lines = std.text.lines(std.text.from_utf8_lossy(l.rx.view_range(0, end)))
+    l.rx.consume(end)
+    let start = std.text.split_whitespace(lines[0])
+    let target = start.get_cloned(1) ?? "/"
+    let headers = pairs(lines.view_of()[1..])
+    let length: u64 = 0
+    for (k, v) in headers { if k == "content-length" { let n: Option<u64> = try std.text.parse_u64(v); length = n ?? 0 } }
+    if length > MAX_LAN_BODY { fail sbox.io_fault(.Invalid, "body too large") }
+    while l.rx.len() < length { if l.fill(sbox.after_ms(CLIENT_MS))? == 0 { fail sbox.io_fault(.UnexpectedEof, "truncated body") } }
+    let body: Vec<u8> = []
+    body.push_bytes(l.rx.view_range(0, length))
+    Call { method: start.get_cloned(0) ?? "", path: std.text.split(target, "?")[0].clone(), headers, body }
+}
+
+fn forward(upstream: str, call: Call) -> (u64, Vec<(str, str)>, Vec<u8>) needs { sbox.Sys } fails { std.sys.IoError } {
+    let (host, port) = split_address(upstream)?
+    let up = sbox.dial(host, port, sbox.after_ms(UPSTREAM_MS))?
+    let got = try {
+        let out = std.bytes.Bytes.with_capacity(call.body.len() + 512)
+        out.push_str("POST /mcp HTTP/1.1\r\nhost: $upstream\r\n")
+        for (k, v) in call.headers {
+            if k == "host" || k == "content-length" || k == "connection" || k == "transfer-encoding" || k == "keep-alive" || k == "upgrade" { continue }
+            out.push_str("$k: $v\r\n")
+        }
+        out.push_str("content-length: ${call.body.len()}\r\nconnection: close\r\n\r\n")
+        out.push_bytes(call.body)
+        up.put(out, sbox.after_ms(UPSTREAM_MS))?
+        while up.fill(sbox.after_ms(UPSTREAM_MS))? > 0 {}
+        let .Some(end) = sbox.head_end(up.rx, 0) else { fail sbox.io_fault(.Invalid, "no response head") }
+        let lines = std.text.lines(std.text.from_utf8_lossy(up.rx.view_range(0, end)))
+        let code: Option<u64> = try std.text.parse_u64(std.text.split_whitespace(lines[0]).get_cloned(1) ?? "")
+        let headers = [h.clone() for h in pairs(lines.view_of()[1..]) if h.0 != "content-length" && h.0 != "connection" && h.0 != "transfer-encoding" && h.0 != "keep-alive"]
+        let body: Vec<u8> = []
+        body.push_bytes(up.rx.view_range(end, up.rx.len()))
+        (code ?? 502, headers, body)
+    }
+    up.close()
+    got?
+}
+
+fn serve(mut l: sbox.Link, upstream: str) needs { sbox.Sys } fails { std.sys.IoError } {
+    let call = read_call(mut l)?
+    if call.path != "/mcp" { turn_away(mut l, 404, "not_found", "Only /mcp is exposed")?; return }
+    if call.method != "POST" { turn_away(mut l, 405, "method_not_allowed", "Use POST")?; return }
+    if !call.headers.any({ h => h.0 == "authorization" && h.1.starts_with("Bearer ") }) { turn_away(mut l, 401, "unauthorized", "Bearer token required")?; return }
+    match (try forward(upstream, call)) {
+        .Ok(r) => answer(mut l, r.0, r.1, r.2)?
+        .Err(e) => turn_away(mut l, 502, "upstream_unreachable", "sbox-b unreachable at $upstream: $e")?
+    }
+}
+
+fn gate(listener: std.os.Fd, upstream: str) needs { sbox.Sys } {
+    while true {
+        match move (try { sbox.Link.open(std.sys.Net.accept(listener)?)? }) {
+            .Ok(l) => {
+                if (try serve(mut l, upstream)) is .Err(e) { if !(e.kind is .UnexpectedEof) { std.sys.Stdio.eprintln("sbox-lan: $e") } }
+                l.close()
+            }
+            .Err(_) => sbox.pause(50)
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    provide { sbox.Sys } {
+        std.sys.Process.ignore_sigpipe()
+        let .Some(o) = options() else { std.sys.Stdio.eprintln(HELP); return 0 }
+        let bound = try { let (host, port) = split_address(o.bind)?; sbox.bind(host, port)? }
+        match move bound {
+            .Err(e) => { std.sys.Stdio.eprintln("sbox-lan: cannot bind ${o.bind}: $e"); 1 }
+            .Ok(listener) => {
+                let public = !o.bind.starts_with("127.") && !o.bind.starts_with("localhost")
+                let _ = try std.sys.Stdio.write_out("sbox-lan  ${o.bind}  →  ${o.upstream}/mcp   [${if public { "LAN-REACHABLE" } else { "loopback only" }}]\n")
+                if public { let _ = try std.sys.Stdio.write_out("sbox-lan  only POST /mcp is exposed; it requires Authorization: Bearer <token>\n") }
+                provide { std.tasks.PoolTasks } {
+                    std.tasks.for_n_unordered(WORKERS, WORKERS) { _ => gate(listener, o.upstream) }
+                }
+                std.sys.Net.close_quiet(move listener)
+                0
+            }
+        }
+    }
+}

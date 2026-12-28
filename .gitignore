@@ -1,4 +1,4 @@
-/target
+/.build/
 /desktop/dist/
 /.cua-secret
 /.sbox-lan-token

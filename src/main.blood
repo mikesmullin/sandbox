@@ -1,0 +1,157 @@
+namespace sbox
+
+fn handlers(app: App, req: Request) -> Response needs { Sys } {
+    let parts = req.segments()
+    let id = parts.get_cloned(2) ?? ""
+    let action = parts.get_cloned(3) ?? ""
+    let resource = parts.get_cloned(1) ?? ""
+    let origin = req.param("origin") ?? ""
+    if resource == "config" && id.is_empty() && req.method == "GET" {
+        let viewer = copy_of(app.settings.config, "viewer")
+        return okay(jo([("viewer", if viewer.is_object() { viewer } else { jo([]) })]))
+    }
+    if resource != "containers" || parts.len() > 4 { return refuse(404, "API not found") }
+    if id.is_empty() {
+        return match req.method {
+            "GET" => match (try container_views(app)) { .Ok(list) => okay(jo([("containers", ja(list.clone()))])), .Err(e) => refuse(500, e.why) }
+            "POST" => match (try create_container(app, req.json() ?? jo([]))) { .Ok(v) => reply(201, v), .Err(e) => refuse(500, e.why) }
+            _ => refuse(404, "API not found")
+        }
+    }
+    match "${req.method} $action" {
+        "GET viewer" => match (try mint_viewer_url(app, id, origin)) { .Ok(url) => okay(jo([("url", js(url))])), .Err(e) => refuse(503, e.why) }
+        "GET screen" => thumbnail(app, id, req)
+        "POST screen" => open_screen(app, id, origin)
+        "GET thumb" => match (try read_snapshot(app, id)) {
+            .Ok(img) => Response { status: 200, content_type: "image/png", body: img.clone() }.with("cache-control", "no-cache")
+            .Err(e) => refuse(404, e.why)
+        }
+        "GET " => match (try inspect_container(app, id)) { .Ok(v) => okay(jo([("id", js(id)), ("inspect", v.clone())])), .Err(e) => refuse(404, e.why) }
+        "POST snapshot" => match capture_snapshot(app, id) { .Some(v) => okay(v), .None => refuse(501, "Screenshot not supported") }
+        "DELETE " => {
+            if (try lifecycle(app, "stop", id)) is .Err(e) { return refuse(500, e.why) }
+            if (try delete_container(app, id)) is .Err(e) { return refuse(500, e.why) }
+            okay(jo([("deleted", js(id))]))
+        }
+        _ => refuse(404, "API not found")
+    }
+}
+
+fn route(app: App, req: Request) -> Response needs { Sys } {
+    let p = req.path
+    if p.starts_with("/healthz") { return okay(jo([("ok", jb(true))])) }
+    if p.starts_with("/api/orchestration/sandboxes/") && driver_claims(p) { return driver(app, req) }
+    if p.starts_with("/api/orchestration") { return orchestration(app, req) }
+    if p.starts_with("/mcp") { return mcp(app, req) }
+    if p.starts_with("/api/journal") {
+        let after: Option<u64> = try std.text.parse_u64(req.param("after") ?? "0")
+        return okay(journal_since(app, after ?? 0))
+    }
+    if p.starts_with("/api/") { return handlers(app, req) }
+    refuse(404, "API not found")
+}
+
+fn serve(app: App, mut l: Link) needs { Sys } fails { std.sys.IoError } {
+    while true {
+        let .Some(req) = read_request(mut l, idle_ms())? else { return }
+        let close = wants_close(req)
+        write_response(mut l, route(app, req), close)?
+        if close { return }
+    }
+}
+
+fn quiet_end(e: std.sys.IoError) -> bool { e.kind is .UnexpectedEof | .BrokenPipe | .TimedOut }
+
+fn control_worker(app: App, listener: std.os.Fd) needs { Sys } {
+    while true {
+        let got = try { Link.open(std.sys.Net.accept(listener)?)? }
+        match move got {
+            .Ok(l) => {
+                if (try serve(app, mut l)) is .Err(e) { if !quiet_end(e) { std.sys.Stdio.eprintln("[sbox-b] connection: $e") } }
+                l.close()
+            }
+            .Err(e) => { std.sys.Stdio.eprintln("[sbox-b] accept: $e"); pause(50) }
+        }
+    }
+}
+
+const CONTROL: u64 = 64
+const JOBS: u64 = 16
+const FEEDS: u64 = 24
+const VIEWS: u64 = 48
+
+struct Plane { local: Option<std.os.Fd>, lan: Option<std.os.Fd>, identity: Option<(Vec<u8>, Vec<u8>)> }
+
+fn print(line: str) needs { Sys } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+pub fn bind(host: str, port: u16) -> std.os.Fd needs { Sys } fails { std.sys.IoError } {
+    std.sys.Net.listen(address(host, port)?, std.sys.ListenOptions {})?
+}
+
+fn listen_on(host: str, port: u16, note: str) -> Option<std.os.Fd> needs { Sys } {
+    match move (try bind(host, port)) {
+        .Err(e) => { std.sys.Stdio.eprintln("[viewer] cannot bind $host:$port: $e"); .None }
+        .Ok(fd) => { print(note); .Some(move fd) }
+    }
+}
+
+fn open_plane(app: App) -> Plane needs { Sys } {
+    let .Some(host) = app.settings.viewer_host() else { return Plane { local: .None, lan: .None, identity: .None } }
+    let .Some(port) = app.settings.viewer_port() else { return Plane { local: .None, lan: .None, identity: .None } }
+    print("sbox-b  viewer plane: https://$host:$port (LAN) + http://127.0.0.1:$port (local)")
+    let identity: Option<(Vec<u8>, Vec<u8>)> = match move (try viewer_identity(app, host)) {
+        .Err(e) => { std.sys.Stdio.eprintln("[viewer] TLS: ${e.why}"); .None }
+        .Ok(pair) => .Some(move pair)
+    }
+    let lan: Option<std.os.Fd> = if identity is .Some(_) { listen_on(host, port, "[viewer] LAN viewer plane on  https://$host:$port  (TLS: a secure context, so the page keeps WebCodecs/H.264)") } else { .None }
+    let local = listen_on("127.0.0.1", port, "[viewer] local viewer plane on http://127.0.0.1:$port  (loopback is already a secure context)")
+    Plane { local: move local, lan: move lan, identity: move identity }
+}
+
+fn Plane.close(move p: Plane) needs { Sys } {
+    let Plane { local, lan, identity: _ } = move p
+    match move local { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => {} }
+    match move lan { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => {} }
+}
+
+fn work(app: App, listener: std.os.Fd, plane: Plane, i: u64) needs { Sys } {
+    if i < CONTROL { control_worker(app, listener); return }
+    if i < CONTROL + JOBS { run_jobs(app); return }
+    if i < CONTROL + JOBS + FEEDS { run_feeds(app); return }
+    if i < CONTROL + JOBS + FEEDS + VIEWS { if plane.local is .Some(fd) { view_worker(app, fd, .None) }; return }
+    if plane.lan is .Some(fd) { view_worker(app, fd, plane.identity) }
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    provide { Sys } {
+        let settings = load_settings()
+        std.sys.Process.ignore_sigpipe()
+        let host = settings.var("HOST") ?? "127.0.0.1"
+        let given: Option<u64> = try std.text.parse_u64(settings.var("PORT") ?? "3000")
+        let port = if (given ?? 65_536) < 65_536 { (given ?? 3000).to_u16() } else { 3000u16 }
+        let app = App.open(move settings)
+        let engine = match app.runtime { .Some(r) => "${r.bin} (${if r.engine == .Apple { "Apple" } else { "Oci" }})", .None => "none — $NO_RUNTIME" }
+        print("sbox-b  images=[${image_for(app.settings, .Headed)}, ${image_for(app.settings, .Headless)}]  runtime=$engine")
+        let plane = open_plane(app)
+        let bound = try bind(host, port)
+        let code: u8 = match move bound {
+            .Err(e) => { std.sys.Stdio.eprintln("sbox-b: $e"); 1 }
+            .Ok(listener) => {
+                print(jo([("event", js("listening")), ("app", js("sbox-b")), ("host", js(host)), ("port", jn(port.to_u64()))]).encode())
+                provide { std.tasks.PoolTasks } {
+                    let total = CONTROL + JOBS + FEEDS + VIEWS + VIEWS
+                    scope {
+                        let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+                        for i in 0..total { crew.push(fork { work(app, listener, plane, i) }) }
+                        for t in move crew { std.tasks.Task.join_ok(move t) }
+                    }
+                }
+                std.sys.Net.close_quiet(move listener)
+                0
+            }
+        }
+        plane.close()
+        app.close()
+        code
+    }
+}

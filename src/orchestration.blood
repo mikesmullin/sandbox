@@ -1,0 +1,363 @@
+namespace sbox
+
+const READY_MS: u64 = 30_000
+const BOOT_MS: u64 = 120_000
+const POLL_MS: u64 = 500
+const EXEC_MS: u64 = 180_000
+const JOIN_MS: u64 = 20_000
+const MAX_TRANSITIONS: u64 = 50
+
+pub struct Broken { code: str, message: str }
+
+pub fn pause(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+fn stamp(mut r: Record, state: str, error: std.json.Value, at: str) {
+    r.state = state.clone()
+    r.error = error.clone()
+    r.updated_at = at.clone()
+    r.transitions.push(Transition { state: state.clone(), at: at.clone() })
+    if r.transitions.len() > MAX_TRANSITIONS { r.transitions.drop_front(r.transitions.len() - MAX_TRANSITIONS) }
+}
+
+fn change(app: App, id: str, f: (mut Record) -> () from { f }) needs { Sys } {
+    app.store.with { st => {
+        let i = st.records.index_of_opt(id)
+        if i is .Some(at) { st.records.with_value_mut(at, { r => f(mut r) }) }
+        st.save()
+    } }
+}
+
+fn set_state(app: App, id: str, state: str, error: std.json.Value) needs { Sys } {
+    let at = now_iso()
+    change(app, id, { r => stamp(mut r, state, error, at) })
+}
+
+pub fn record_of(app: App, id: str) -> Option<Record> { app.store.with { st => st.records.get_cloned(id) } }
+fn is_aborted(app: App, id: str) -> bool { app.store.with { st => st.aborted.contains(id) } }
+fn is_in_flight(app: App, id: str) -> bool { app.store.with { st => st.in_flight.contains(id) } }
+
+pub fn active_id(app: App) -> Option<str> { app.store.with { st => st.active.clone() } }
+
+pub fn set_active(app: App, id: str) needs { Sys } fails { Fault } {
+    let found = app.store.with { st => {
+        let known = st.records.contains(id)
+        if known { st.active = .Some(id.clone()); st.save() }
+        known
+    } }
+    if !found { fail Fault { why: "No such sandbox: $id" } }
+}
+
+fn drop_record(app: App, id: str) needs { Sys } {
+    app.store.with { st => {
+        let _ = st.records.remove(id)
+        let _ = st.known_good.remove(id)
+        st.aborted.retain { x => x != id }
+        if (st.active ?? "") == id { st.active = .None }
+        st.save()
+    } }
+}
+
+pub fn main_port(r: Record) -> u16 { if r.kind.has_desktop() { r.mcp_port } else { r.exec_port } }
+
+fn record_serving(app: App, r: Record) -> bool needs { Sys } {
+    let port = main_port(r)
+    if port == 0 { return false }
+    let now = now_ms()
+    let fresh = app.store.with { st => match st.known_good.get_view(r.id) { .Some(at) => now - at < READY_MS, .None => false } }
+    if fresh { return true }
+    let serving = probe(port, r.kind, 1500)
+    app.store.with { st => { let _ = st.known_good.remove(r.id); if serving { let _ = st.known_good.put(r.id.clone(), now_ms()) } } }
+    serving
+}
+
+fn or_null(v: Option<str>) -> std.json.Value { match v { .Some(s) => js(s), .None => .Null } }
+fn port_or_null(p: u16, shown: bool) -> std.json.Value { if shown { jn(p.to_u64()) } else { .Null } }
+fn port_url(p: u16) -> std.json.Value { if p == 0 { .Null } else { js("http://127.0.0.1:$p/mcp") } }
+
+fn item_pairs(r: Record) -> Vec<(str, std.json.Value)> {
+    let desk = r.kind.has_desktop()
+    let repos = [jo([("url", js(x.url)), ("ref", or_null(x.git_ref)), ("cloned", jb(x.cloned)), ("path", or_null(x.path)), ("error", or_null(x.error))]) for x in r.repos]
+    let out: Vec<(str, std.json.Value)> = [
+        ("id", js(r.id)), ("state", js(r.state)), ("kind", js(r.kind.name())), ("error", r.error.clone()),
+        ("mcpPort", port_or_null(r.mcp_port, desk)), ("quicPort", port_or_null(r.quic_port, desk)), ("mcpUrl", if desk { port_url(r.mcp_port) } else { .Null }),
+        ("execPort", port_or_null(r.exec_port, r.exec_port != 0)), ("execUrl", port_url(r.exec_port)), ("image", js(r.image)),
+        ("repos", ja(repos)), ("volumes", ja([volume_json(v, false) for v in r.volumes])), ("createdAt", js(r.created_at)),
+    ]
+    if r.backref is .Some(b) { out.push(("backref", b.clone())) }
+    out
+}
+
+pub fn list_item(r: Record) -> std.json.Value { jo(item_pairs(r)) }
+
+pub fn list_item_active(r: Record, active: bool) -> std.json.Value {
+    let out = item_pairs(r)
+    out.push(("active", jb(active)))
+    jo(out)
+}
+
+pub fn detail(app: App, r: Record) -> std.json.Value {
+    let out = item_pairs(r)
+    out.push(("cpus", jn(r.cpus)))
+    out.push(("memory", js(r.memory)))
+    out.push(("token", js(container_token(app, r.id))))
+    out.push(("transitions", transitions_json(r)))
+    out.push(("updatedAt", js(r.updated_at)))
+    jo(out)
+}
+
+fn rows_or_none(app: App) -> Option<Vec<Row>> needs { Sys } {
+    match (try list_containers(app)) {
+        .Ok(rows) => .Some(rows.clone())
+        .Err(e) => { std.sys.Stdio.eprintln("[orchestration] container ls failed; serving last-known state: ${e.why}"); .None }
+    }
+}
+
+fn inspect_state(app: App, id: str) -> str needs { Sys } {
+    let got = try inspect_container(app, id)
+    let .Ok(doc) = got else { return "" }
+    let .Some(first) = doc.at_view(0) else { return "" }
+    let .Some(status) = first.get_view("status") else { return "" }
+    field_str(status, "state") ?? ""
+}
+
+fn reconcile(app: App, r: Record, rows: Option<Vec<Row>>) -> Option<Record> needs { Sys } {
+    let .Some(list) = rows else { return .Some(r.clone()) }
+    if list.any({ c => c.id == r.id && c.image == r.image && c.state == "running" }) {
+        let want = if record_serving(app, r) { "ready" } else { "starting" }
+        if r.state != want { set_state(app, r.id, want, .Null) }
+        return record_of(app, r.id)
+    }
+    let state = inspect_state(app, r.id)
+    if state == "running" { return record_of(app, r.id) }
+    if state == "stopped" || state == "exited" || state == "created" {
+        if r.state != "stopped" { set_state(app, r.id, "stopped", .Null) }
+        return record_of(app, r.id)
+    }
+    if r.state == "error" { return record_of(app, r.id) }
+    drop_record(app, r.id)
+    .None
+}
+
+pub fn list_records(app: App) -> Vec<Record> needs { Sys } {
+    let all = app.store.with { st => st.records.values() }
+    all.sort_by { a, b => std.text.cmp(b.created_at, a.created_at) }
+    let rows = rows_or_none(app)
+    let out: Vec<Record> = []
+    for r in all {
+        if is_in_flight(app, r.id) { out.push(r.clone()); continue }
+        if reconcile(app, r, rows) is .Some(x) { out.push(x) }
+    }
+    out
+}
+
+fn find_tracked(app: App, id: str) -> Option<Record> needs { Sys } {
+    let .Some(r) = record_of(app, id) else { return .None }
+    if is_in_flight(app, id) { return .Some(r) }
+    reconcile(app, r, rows_or_none(app))
+}
+
+fn step(app: App, code: str, argv: Vec<str>) -> CliOut needs { Sys } fails { Broken } {
+    cli(app, argv) catch { e => fail Broken { code: code.clone(), message: first_line(e.why) } }
+}
+
+fn ensure_volumes(app: App, id: str) needs { Sys } fails { Broken } {
+    let .Some(r) = record_of(app, id) else { return }
+    for i in 0..r.volumes.len() {
+        if is_aborted(app, id) { return }
+        if r.volumes[i].bind { continue }
+        let res = step(app, "volume_failed", ["volume", "create", r.volumes[i].name.clone()])?
+        if !res.failed() { change(app, id, { x => { x.volumes[i].created = true } }) }
+        else if !res.stderr.contains("already exists") { fail Broken { code: "volume_failed", message: first_line(res.message()) } }
+    }
+}
+
+fn clone_one(app: App, argv: Vec<str>) -> CliOut needs { Sys } {
+    let last = CliOut {}
+    for attempt in 0..3 {
+        last = cli_within(app, argv, EXEC_MS) catch { e => CliOut { stderr: e.why.clone(), code: 1 } }
+        if !last.failed() || !last.stderr.contains("not running") { return last }
+        if attempt < 2 { pause(1000) }
+    }
+    last
+}
+
+fn repo_dest(url: str, mut used: Vec<str>) -> str {
+    let trimmed = strip_all(url, "/")
+    let parts = std.text.split(trimmed, "/")
+    let tail = strip_all(parts[parts.len() - 1], ".git")
+    let base: str = ""
+    let b: [u8] = tail
+    for c in b {
+        if (c & 192) == 128 || base.len() >= 64 { continue }
+        if std.text.is_ascii_alnum(c) || c == '.' || c == '_' || c == '-' { std.text.push_byte(mut base, c) } else { base.push("-") }
+    }
+    if base.is_empty() { base = "repo" }
+    let name = base.clone()
+    let n: u64 = 2
+    while used.contains(name) { name = "$base-$n"; n += 1 }
+    used.push(name.clone())
+    "/home/desktop/repos/$name"
+}
+
+fn clone_repos(app: App, id: str) needs { Sys } {
+    let .Some(r) = record_of(app, id) else { return }
+    if r.repos.is_empty() { return }
+    set_state(app, id, "cloning", .Null)
+    let used: Vec<str> = []
+    for i in 0..r.repos.len() {
+        if is_aborted(app, id) { return }
+        let repo = r.repos[i]
+        let dest = repo_dest(repo.url, mut used)
+        let argv: Vec<str> = ["exec", "-u", "desktop", "-e", "GIT_TERMINAL_PROMPT=0", "-e", "GIT_ASKPASS=/bin/true", "-e", "HOME=/home/desktop", id.clone(), "git", "clone"]
+        if repo.git_ref is .Some(g) { argv.push("-b"); argv.push(g.clone()) }
+        argv.push("--")
+        argv.push(repo.url.clone())
+        argv.push(dest.clone())
+        let res = clone_one(app, argv)
+        let said = res.message()
+        let error: Option<str> = if !res.failed() { .None } else if said.is_empty() { .Some("git clone failed") } else { .Some(clip_chars(said, 500)) }
+        change(app, id, { x => {
+            x.repos[i].path = .Some(dest.clone())
+            x.repos[i].cloned = !res.failed()
+            x.repos[i].error = error.clone()
+        } })
+    }
+}
+
+fn await_readiness(app: App, id: str) -> bool needs { Sys } {
+    let deadline = now_ms() + BOOT_MS
+    while true {
+        if record_of(app, id) is .Some(r) { if record_serving(app, r) { return true } }
+        if is_aborted(app, id) || now_ms() > deadline { return false }
+        pause(POLL_MS)
+    }
+    false
+}
+
+fn build(app: App, id: str) needs { Sys } fails { Broken } {
+    ensure_volumes(app, id)?
+    if is_aborted(app, id) { return }
+    let .Some(r) = record_of(app, id) else { return }
+    let argv: Vec<str> = ["create", "--userns", "keep-id", "--user", "0"]
+    if r.kind.has_desktop() {
+        argv.append_cloned(["-p", "${r.mcp_port}:$GUEST_MCP", "-p", "${r.quic_port}:$GUEST_QUIC/udp"])
+    }
+    argv.append_cloned(["-p", "${r.exec_port}:$GUEST_EXEC"])
+    if !r.network { argv.append_cloned(["--network", "none"]) }
+    argv.append_cloned(volume_args(r.volumes))
+    for d in r.devices { argv.append_cloned(["--device", d.clone()]) }
+    argv.append_cloned(["-c", "${r.cpus}", "-m", r.memory.clone(), "--name", r.id.clone(), "-e", "CUA_ENV_TOKEN=${container_token(app, r.id)}", r.image.clone()])
+    let created = step(app, "create_failed", argv)?
+    if created.failed() { fail Broken { code: "create_failed", message: first_line(created.message()) } }
+    set_state(app, id, "starting", .Null)
+    let started = step(app, "start_failed", ["start", id.clone()])?
+    if started.failed() {
+        let _ = try cli(app, ["stop", id.clone()])
+        let _ = try cli(app, ["rm", id.clone()])
+        fail Broken { code: "start_failed", message: first_line(started.message()) }
+    }
+    clone_repos(app, id)
+    if is_aborted(app, id) { return }
+    if await_readiness(app, id) { set_state(app, id, "ready", .Null) }
+    else if !is_aborted(app, id) { fail Broken { code: "readiness_timeout", message: "spacesd did not serve /health within ${BOOT_MS / 1000}s" } }
+}
+
+pub fn run_jobs(app: App) needs { Sys } {
+    while true {
+        let next = try app.jobs.recv()
+        let .Ok(id) = next else { return }
+        if (try build(app, id)) is .Err(e) { set_state(app, id, "error", jo([("code", js(e.code)), ("message", js(e.message))])) }
+        app.store.with { st => st.in_flight.retain { x => x != id } }
+    }
+}
+
+pub fn start_create(app: App, input: CreateInput) -> Record needs { Sys } fails { Fault } {
+    let id = random_hex(6)
+    while record_of(app, id) is .Some(_) { id = random_hex(6) }
+    let ports = try { (allocate_host_port()?, allocate_host_port()?, allocate_host_port()?) }
+    let .Ok(p) = ports else { fail Fault { why: "could not allocate host ports" } }
+    let now = now_iso()
+    let r = Record {
+        id: id.clone(), state: "creating", mcp_port: p.0, quic_port: p.1, exec_port: p.2, repos: input.repos.clone(), volumes: input.volumes.clone(),
+        created_at: now.clone(), image: input.image.clone(), kind: input.kind, cpus: input.cpus, memory: input.memory.clone(), network: input.network,
+        devices: input.devices.clone(), transitions: [Transition { state: "creating", at: now.clone() }], updated_at: now, error: .Null, backref: input.backref.clone(),
+    }
+    app.store.with { st => { st.in_flight.push(id.clone()); st.records.put(id.clone(), r.clone()); st.save() } }
+    let _ = app.jobs.send(id.clone())
+    r
+}
+
+pub fn wait_until_settled(app: App, id: str, timeout_ms: u64) -> Option<Record> needs { Sys } {
+    let deadline = now_ms() + timeout_ms
+    while true {
+        let .Some(r) = record_of(app, id) else { return .None }
+        if r.state == "ready" || r.state == "error" || r.state == "stopped" { return .Some(r) }
+        if now_ms() >= deadline { return .None }
+        pause(POLL_MS)
+    }
+    .None
+}
+
+pub fn destroy(app: App, id: str) -> std.json.Value needs { Sys } fails { Fault } {
+    let .Some(r) = record_of(app, id) else { fail Fault { why: "No such sandbox: $id" } }
+    let late = app.store.with { st => { st.aborted.push(id.clone()); st.in_flight.contains(id) } }
+    if late {
+        let deadline = now_ms() + JOIN_MS
+        while now_ms() < deadline && is_in_flight(app, id) { pause(100) }
+    }
+    let _ = try cli(app, ["stop", id.clone()])
+    let removed = cli(app, ["rm", id.clone()]) catch { e => fail Fault { why: first_line(e.why) } }
+    let said = std.text.lower(removed.stderr)
+    if removed.failed() && !said.contains("not found") && !said.contains("no such container") {
+        fail Fault { why: if removed.stderr.is_empty() { "container rm failed" } else { first_line(removed.stderr) } }
+    }
+    drop_record(app, id)
+    forget_readiness(app, id)
+    ja([volume_json(v, true) for v in r.volumes])
+}
+
+fn deny(status: u64, code: str, message: str) -> Response { deny_with(status, code, message, .None) }
+
+pub fn deny_with(status: u64, code: str, message: str, details: Option<std.json.Value>) -> Response {
+    let e: Vec<(str, std.json.Value)> = [("code", js(code)), ("message", js(message))]
+    if details is .Some(d) { e.push(("details", d.clone())) }
+    reply(status, jo([("error", jo(e))]))
+}
+
+fn handle_create(app: App, req: Request) -> Response needs { Sys } {
+    let parsed: Option<std.json.Value> = if req.body.is_empty() { .Some(jo([])) } else { try std.json.Value.parse_bytes(req.body) }
+    let .Some(body) = parsed else { return deny(400, "invalid_json", "Request body must be valid JSON") }
+    if !body.is_object() { return deny(400, "invalid_body", "Request body must be a JSON object") }
+    let input = validate_create(app.settings, body) catch { e => return deny_with(400, e.code, e.message, .Some(e.details.clone())) }
+    match (try start_create(app, input)) { .Ok(r) => reply(202, detail(app, r)), .Err(e) => deny(500, "internal_error", e.why) }
+}
+
+pub fn orchestration(app: App, req: Request) -> Response needs { Sys } {
+    let rest = [s.clone() for s in std.text.split(std.text.strip_prefix(req.path, "/api/orchestration") ?? req.path, "/") if !s.is_empty()]
+    let resource = rest.get_cloned(0) ?? ""
+    if resource == "healthz" {
+        if req.method != "GET" { return deny(405, "method_not_allowed", "Use GET").with("allow", "GET") }
+        let tracked = app.store.with { st => st.records.len() }
+        return okay(jo([("ok", jb(true)), ("ready", jb(true)), ("service", js("sandbox2-orchestration")), ("tracked", jn(tracked))]))
+    }
+    if resource != "sandboxes" { return deny(404, "not_found", "Unknown orchestration resource: ${if resource.is_empty() { "(none)" } else { resource }}") }
+    if rest.len() > 2 { return deny(404, "not_found", "Unknown sub-resource") }
+    let .Some(id) = rest.get_cloned(1) else {
+        return match req.method {
+            "POST" => handle_create(app, req)
+            "GET" => okay(jo([("sandboxes", ja([list_item(r) for r in list_records(app)]))]))
+            _ => deny(405, "method_not_allowed", "Use GET or POST").with("allow", "GET, POST")
+        }
+    }
+    match req.method {
+        "GET" => match find_tracked(app, id) { .Some(r) => okay(detail(app, r)), .None => deny(404, "not_found", "No such sandbox: $id") }
+        "DELETE" => {
+            if record_of(app, id) is .None { return deny(404, "not_found", "No such sandbox: $id") }
+            match (try destroy(app, id)) {
+                .Ok(v) => okay(jo([("id", js(id)), ("state", js("deleted")), ("volumes", v.clone())]))
+                .Err(e) => deny(502, "upstream_error", e.why)
+            }
+        }
+        _ => deny(405, "method_not_allowed", "Use GET or DELETE").with("allow", "GET, DELETE")
+    }
+}

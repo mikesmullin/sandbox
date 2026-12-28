@@ -19,7 +19,7 @@ round-trip or a guess:
 | `start-spacesd.sh`, `cua-spacesd.service` | the daemon's own flags and supervision |
 | `healthcheck.sh` | the readiness signal the backend's probe mirrors (`/health`) |
 | `build-spacesd-linux.sh` | upstream's build recipe, which `desktop/build-spacesd.sh` diverges from (musl + our two patches) |
-| `proto/*.proto` | the wire contract — the viewer-ticket call in `src/api/spacesd.rs` is hand-rolled against `system.proto` |
+| `proto/*.proto` | the wire contract — the viewer-ticket call in `src/spacesd.blood` is hand-rolled against `system.proto` |
 
 ## Why it stays
 
@@ -30,7 +30,7 @@ will break when upstream moves:
    viewer CSP and the musl desktop gates. When a patch anchor moves, the diff
    between `cua-ref/` and the new upstream tree is where the replacement
    anchor is found.
-2. **`src/api/spacesd.rs` speaks hand-rolled protobuf** over gRPC-Web, with no
+2. **`src/spacesd.blood` speaks hand-rolled protobuf** over gRPC-Web, with no
    generated stubs. `proto/system.proto` is the only description of the field
    numbers it encodes and parses.
 

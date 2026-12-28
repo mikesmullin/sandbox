@@ -1,0 +1,67 @@
+namespace sbox
+
+fn capture_after(text: str, key: str) -> str {
+    let at: Option<u64> = try std.text.find(text, key)
+    let .Some(i) = at else { return "" }
+    percent_decode(std.text.split(first_line(text[i + key.len()..]), "\r")[0].trim())
+}
+
+fn proto_text(b: [u8], want: u64) -> str {
+    let at: u64 = 0
+    let found: str = ""
+    while at < b.len() {
+        let tag = b[at].to_u64()
+        at += 1
+        match tag & 7 {
+            0 => { while at < b.len() && b[at] >= 128 { at += 1 }; at += 1 }
+            1 => { at += 8 }
+            2 => {
+                let len: u64 = 0
+                let shift: u64 = 0
+                while true {
+                    if at >= b.len() || shift > 35 { return found }
+                    let c = b[at].to_u64()
+                    at += 1
+                    len = len | ((c & 127) << shift)
+                    shift += 7
+                    if c < 128 { break }
+                }
+                let end = if at + len > b.len() { b.len() } else { at + len }
+                if (tag >> 3) == want { found = std.text.from_utf8_lossy(b[at..end]) }
+                at = end
+            }
+            5 => { at += 4 }
+            _ => return found
+        }
+    }
+    found
+}
+
+pub fn mint_viewer_ticket(port: u16, token: str) -> str needs { Sys } fails { Fault } {
+    let message: [u8; 9] = b"\x00\x00\x00\x00\x04\x10\x03\x18\x01"
+    let headers: Vec<(str, str)> = [("content-type", "application/grpc-web+proto"), ("x-cua-env-authorization", "Bearer $token")]
+    let res = exchange("127.0.0.1", port, "POST", "/cua.env.v1.SystemService/CreateViewerTicket", headers, message, 10_000) catch {
+        e => fail Fault { why: "spacesd CreateViewerTicket: $e" }
+    }
+    let data: Vec<u8> = []
+    let trailers: str = ""
+    let at: u64 = 0
+    while at + 5 <= res.body.len() {
+        let b = res.body.view_of()
+        let len = (b[at + 1].to_u64() << 24) | (b[at + 2].to_u64() << 16) | (b[at + 3].to_u64() << 8) | b[at + 4].to_u64()
+        let start = at + 5
+        let end = if start + len > b.len() { b.len() } else { start + len }
+        if b[at] >= 128 { trailers.push(std.text.from_utf8_lossy(b[start..end])) } else { data.push_bytes(b[start..end]) }
+        at = start + len
+    }
+    if trailers.is_empty() { if res.header("grpc-status") is .Some(s) { trailers = "grpc-status: $s" } }
+    let status = capture_after(trailers, "grpc-status:")
+    if !status.is_empty() && status != "0" {
+        let why = capture_after(trailers, "grpc-message:")
+        fail Fault { why: "spacesd grpc error $status: ${if why.is_empty() { "unknown" } else { why }}" }
+    }
+    if !res.ok() { fail Fault { why: "spacesd CreateViewerTicket HTTP ${res.status}" } }
+    let path = proto_text(data, 3)
+    if proto_text(data, 1).is_empty() || path.is_empty() { fail Fault { why: "spacesd CreateViewerTicket: malformed response" } }
+    path
+}

@@ -1,0 +1,30 @@
+namespace sbox
+
+fn snap_dir(app: App) -> str { app.settings.var("SBOX_SNAPSHOT_DIR") ?? "/tmp/sandbox2-snapshots" }
+
+pub fn capture_snapshot(app: App, id: str) -> Option<std.json.Value> needs { Sys } {
+    let .Some(rt) = app.runtime else { return .None }
+    let cmd = std.sys.command(rt.bin)
+    for a in ["exec", id.clone(), "import", "-window", "root", "PNG:-"] { std.sys.arg(mut cmd, a) }
+    std.sys.timeout(mut cmd, 10_000_000_000)
+    let ran = try std.sys.run_bytes(cmd, 0)
+    let .Ok(out) = ran else { return .None }
+    let fine = out.status is .Code { code: 0 }
+    if out.timed_out || !fine || out.stdout.is_empty() { return .None }
+    let dir = snap_dir(app)
+    let at = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let path = "$dir/$id-$at.png"
+    let saved = try { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.write(path, out.stdout)? }
+    if saved is .Err(_) { return .None }
+    .Some(jo([("path", js(path)), ("timestamp", jn(at))]))
+}
+
+pub fn read_snapshot(app: App, id: str) -> Vec<u8> needs { Sys } fails { Fault } {
+    let dir = snap_dir(app)
+    let last: str = ""
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name.starts_with("$id-") && e.name.ends_with(".png") && std.text.cmp(e.name, last) is .Greater { last = e.name.clone() }
+    }
+    if last.is_empty() { fail Fault { why: "No snapshots for $id" } }
+    std.sys.Fs.read("$dir/$last") catch { e => fail Fault { why: "$e" } }
+}

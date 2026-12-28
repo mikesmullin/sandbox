@@ -37,7 +37,7 @@ the host MCP tools act on when a client names none.
 ```bash
 ./desktop/build-spacesd.sh                        # 1. the guest daemon (once)
 podman build -t sbox-desktop:latest -f desktop/Containerfile desktop/
-cargo build && ./target/debug/sbox-b              # 2. the backend  :3000
+blood build sbox.main -o .build/sbox-b && ./.build/sbox-b   # 2. the backend  :3000
 cd ../sbox-a && ./dev.sh                          # 3. the wall     :3010
 ```
 
@@ -187,7 +187,7 @@ loopback-only until recreated.
 ### The JPEG screen
 
 A wall of many desktops is too heavy for the viewer above: each one is a video
-session. `/screen` is the light way to the same desktop (`src/api/screen.rs`):
+session. `/screen` is the light way to the same desktop (`src/screen.blood`):
 
 | | read-only | read-write |
 |---|---|---|
@@ -218,8 +218,9 @@ desktop:
 else, so the backend's unauthenticated `/api/*` surface stays on loopback.
 
 ```bash
-./target/debug/sbox-lan            # 127.0.0.1:7777 (default)
-./target/debug/sbox-lan --lan      # 0.0.0.0:7777
+blood build sbox.lan.main -o .build/sbox-lan
+./.build/sbox-lan            # 127.0.0.1:7777 (default)
+./.build/sbox-lan --lan      # 0.0.0.0:7777
 ```
 
 It is a separate binary because it is a separate trust boundary. Binding the
@@ -235,24 +236,25 @@ container whose reachability into the host is a mount declared at create.
 
 ```
 sbox-b/
+├── package.blood                 toolchain pin and the `tls` dependency
 ├── src/
-│   ├── main.rs                   route table (order matters — see below)
-│   ├── config.rs                 config.yaml (a small YAML subset)
-│   ├── util.rs                   ports, randomness, timestamps
-│   ├── http/{server,client}.rs   hand-rolled HTTP/1.1, both directions
-│   └── api/
-│       ├── container_cli.rs      THE RUNTIME PORT — Apple `container` ⇄ podman
-│       ├── containers.rs         lifecycle, HMAC tokens, readiness, viewer URLs
-│       ├── handlers.rs           the wall plane
-│       ├── screen.rs             the desktop as JPEG: small to look at, full size to use
-│       ├── orchestration*.rs     AJCS lifecycle, validation, volumes, store
-│       ├── mcp_driver.rs         the two agent facades
-│       ├── spacesd.rs            gRPC-Web + hand-rolled protobuf (viewer tickets)
-│       ├── mcp_server.rs         THE HOST MCP TOOL SERVER (pool + hands)
-│       ├── journal.rs            the tool-call feed the wall tails
-│       ├── images.rs             the headed/headless matrix
-│       └── snapshots.rs          best-effort desktop PNG capture
-├── src/bin/sbox-lan.rs           the LAN gateway (only POST /mcp)
+│   ├── main.blood                route table (order matters — see below), wall plane, workers
+│   ├── app.blood                 the state every worker shares
+│   ├── config.blood              config.yaml (a small YAML subset) and the environment
+│   ├── util.blood                ports, randomness, timestamps, JSON helpers
+│   ├── http.blood                hand-rolled HTTP/1.1, both directions
+│   ├── wire.blood                one non-blocking connection, plain or TLS
+│   ├── container_cli.blood       THE RUNTIME PORT — Apple `container` ⇄ podman, image matrix
+│   ├── containers.blood          lifecycle, HMAC tokens, readiness, viewer URLs
+│   ├── viewer.blood              the viewer plane: allow-list proxy, TLS
+│   ├── screen.blood              the desktop as JPEG: small to look at, full size to use
+│   ├── orchestration.blood       AJCS lifecycle (with validate.blood and store.blood)
+│   ├── driver.blood              the two agent facades
+│   ├── spacesd.blood             gRPC-Web + hand-rolled protobuf (viewer tickets)
+│   ├── mcp.blood                 THE HOST MCP TOOL SERVER (pool + hands)
+│   ├── journal.blood             the tool-call feed the wall tails
+│   ├── snapshots.blood           best-effort desktop PNG capture
+│   └── lan.blood                 sbox-lan, the LAN gateway (only POST /mcp)
 ├── desktop/                      the guest image (Containerfile + assets)
 ├── docs/                         the three API contracts
 └── spike/                        upstream reference material — see spike/README.md
@@ -265,7 +267,7 @@ otherwise 404 them.
 ## Container runtimes
 
 Sandboxes are the portable concept; the engine under them is swappable.
-`src/api/container_cli.rs` is the one seam that knows the difference — every
+`src/container_cli.blood` is the one seam that knows the difference — every
 other module issues the same calls and never learns which engine answered.
 
 | Engine | Status | Notes |

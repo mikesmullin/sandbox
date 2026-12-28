@@ -4,8 +4,9 @@ After=network.target
 
 [Service]
 Type=exec
-WorkingDirectory=/workspace/sbox-b
-ExecStart=/workspace/sbox-b/target/debug/sbox-b
+WorkingDirectory=/workspace/sbox-b-blood
+ExecStart=/workspace/sbox-b-blood/.build/sbox-b
+KillMode=process
 Restart=on-failure
 RestartSec=3
 

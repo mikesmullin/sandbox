@@ -1,0 +1,159 @@
+namespace sbox
+
+@derive(Copy, Eq)
+pub enum Engine { Apple, Oci }
+
+pub struct Runtime { engine: Engine, bin: str }
+
+pub struct CliOut { stdout: str = "", stderr: str = "", code: i64 = 0 }
+
+pub const NO_RUNTIME: str = "no container runtime on PATH (tried: container, podman, docker)"
+
+pub fn CliOut.failed(o: CliOut) -> bool { o.code != 0 }
+pub fn CliOut.message(o: CliOut) -> str { if o.stderr.is_empty() { o.stdout.clone() } else { o.stderr.clone() } }
+
+pub fn find_runtime(s: Settings) -> Option<Runtime> needs { std.sys.Fs } {
+    let names: Vec<str> = match s.var("SANDBOX_RUNTIME") { .Some(bin) => [bin], .None => ["container", "podman", "docker"] }
+    for bin in names {
+        if on_path(s, bin) { return .Some(Runtime { engine: if bin == "container" { .Apple } else { .Oci }, bin: bin.clone() }) }
+    }
+    .None
+}
+
+fn on_path(s: Settings, bin: str) -> bool needs { std.sys.Fs } {
+    if bin.contains("/") { return is_program(bin) }
+    for dir in std.text.split(s.var("PATH") ?? "", ":") { if !dir.is_empty() && is_program("$dir/$bin") { return true } }
+    false
+}
+
+fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) {
+        .Ok(st) => st.kind is .File && (st.mode & 73) != 0
+        .Err(_) => false
+    }
+}
+
+pub fn cli(app: App, argv: Vec<str>) -> CliOut needs { Sys } fails { Fault } { cli_within(app, argv, 0)? }
+
+pub fn cli_within(app: App, argv: Vec<str>, timeout_ms: u64) -> CliOut needs { Sys } fails { Fault } {
+    let .Some(rt) = app.runtime else { fail Fault { why: NO_RUNTIME.clone() } }
+    if rt.engine == .Apple || argv.is_empty() { return spawn(rt.bin, argv, timeout_ms)? }
+    match argv[0] {
+        "ls" => oci_ls(rt.bin)?
+        "inspect" => oci_inspect(rt.bin, argv)?
+        "create" => spawn(rt.bin, translate_create(argv), timeout_ms)?
+        _ => spawn(rt.bin, argv, timeout_ms)?
+    }
+}
+
+fn spawn(bin: str, args: Vec<str>, timeout_ms: u64) -> CliOut needs { std.sys.Process } fails { Fault } {
+    let cmd = std.sys.command(bin)
+    for a in args { std.sys.arg(mut cmd, a) }
+    if timeout_ms > 0 { std.sys.timeout(mut cmd, timeout_ms * 1_000_000) }
+    let late = CliOut { stderr: "exec timed out after ${timeout_ms}ms (guest process likely hung)", code: 124 }
+    let out = std.sys.run_bytes(cmd, 0) catch {
+        e => { if e.kind is .TimedOut { return late }; fail Fault { why: "spawn $bin: $e" } }
+    }
+    if out.timed_out { return late }
+    CliOut {
+        stdout: std.text.from_utf8_lossy(out.stdout).trim()
+        stderr: std.text.from_utf8_lossy(out.stderr).trim()
+        code: match out.status { .Code { code } => code.to_i64(), _ => -1 }
+    }
+}
+
+fn oci_ls(bin: str) -> CliOut needs { std.sys.Process } fails { Fault } {
+    let out = spawn(bin, ["ps", "--format", "json"], 0)?
+    if out.failed() { return out }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(if out.stdout.is_empty() { "[]" } else { out.stdout })
+    let .Some(rows) = parsed else { return CliOut { stdout: out.stdout, stderr: "unparsable ps output", code: 1 } }
+    let lines: Vec<str> = ["ID  IMAGE  OS  ARCH  STATE  ADDR  CPUS  MEMORY  CREATED"]
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at_view(i) else { continue }
+        let name: Option<str> = match row.get_view("Names") { .Some(n) => match n.at_view(0) { .Some(x) => x.as_str(), .None => .None }, .None => .None }
+        let id = name ?? (field_str(row, "Id") ?? "-")
+        lines.push("$id  ${plain_image(field_str(row, "Image"))}  linux  -  ${field_str(row, "State") ?? "-"}  -  -  -  -")
+    }
+    CliOut { stdout: std.text.join(lines, "\n"), stderr: out.stderr, code: 0 }
+}
+
+fn dig(v: std.json.Value, a: str, b: str) -> Option<view std.json.Value> from { v } {
+    match v.get_view(a) { .Some(x) => x.get_view(b), .None => .None }
+}
+
+fn oci_inspect(bin: str, argv: Vec<str>) -> CliOut needs { std.sys.Process } fails { Fault } {
+    let out = spawn(bin, argv, 0)?
+    if out.failed() { return out }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(if out.stdout.is_empty() { "[]" } else { out.stdout })
+    let .Some(docs) = parsed else { return CliOut { stdout: out.stdout, stderr: "unparsable inspect output", code: 1 } }
+    let mapped: Vec<std.json.Value> = []
+    for i in 0..docs.len() {
+        let .Some(doc) = docs.at_view(i) else { continue }
+        let image: Option<str> = match field_str(doc, "ImageName") { .Some(n) => .Some(n), .None => match dig(doc, "Config", "Image") { .Some(x) => x.as_str(), .None => .None } }
+        let id = if doc.get_view("Name") is .Some(_) { copy_of(doc, "Name") } else { copy_of(doc, "Id") }
+        mapped.push(jo([
+            ("configuration", jo([("id", id), ("image", jo([("reference", js(plain_image(image)))])), ("publishedPorts", published_ports(doc))])),
+            ("status", jo([("state", copy_of(copy_of(doc, "State"), "Status"))])),
+        ]))
+    }
+    CliOut { stdout: ja(mapped).encode(), stderr: out.stderr, code: 0 }
+}
+
+fn published_ports(doc: std.json.Value) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    let bindings = if dig(doc, "HostConfig", "PortBindings") is .Some(b) { b.to_owned() } else { copy_of(copy_of(doc, "NetworkSettings"), "Ports") }
+    for (spec, binds) in pairs_of(bindings) {
+        let halves = std.text.split(spec, "/")
+        let guest: Option<u64> = try std.text.parse_u64(halves[0])
+        let .Some(port) = guest else { continue }
+        let proto = if halves.len() > 1 { halves[1].clone() } else { "tcp" }
+        for i in 0..binds.len() {
+            let .Some(bind) = binds.at_view(i) else { continue }
+            let host: Option<u64> = try std.text.parse_u64(field_str(bind, "HostPort") ?? "0")
+            let n = host ?? 0
+            if n == 0 { continue }
+            out.push(jo([("containerPort", jn(port)), ("hostPort", jn(n)), ("proto", js(proto))]))
+        }
+    }
+    ja(out)
+}
+
+fn plain_image(name: Option<str>) -> str {
+    let text = name ?? ""
+    if text.is_empty() { return "-" }
+    (std.text.strip_prefix(text, "localhost/") ?? text).clone()
+}
+
+fn translate_create(argv: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < argv.len() {
+        if argv[i] == "-c" && i + 1 < argv.len() { out.push("--cpus"); out.push(argv[i + 1].clone()); i += 2 }
+        else if argv[i] == "-p" && i + 1 < argv.len() { out.push("-p"); out.push(loopback_publish(argv[i + 1])); i += 2 }
+        else { out.push(argv[i].clone()); i += 1 }
+    }
+    out
+}
+
+fn loopback_publish(spec: str) -> str {
+    let halves = std.text.splitn(spec, ":", 2)
+    if halves.len() < 2 { return spec.clone() }
+    if is_digits(halves[0]) && is_digits(std.text.split(halves[1], "/")[0]) { "127.0.0.1:$spec" } else { spec.clone() }
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Headed, Headless }
+
+pub fn Kind.name(k: Kind) -> str { if k == .Headed { "headed" } else { "headless" } }
+pub fn Kind.has_desktop(k: Kind) -> bool { k == .Headed }
+
+pub fn image_for(s: Settings, k: Kind) -> str {
+    if k == .Headed { s.var("SANDBOX_IMAGE") ?? "sbox-desktop:latest" } else { s.var("SANDBOX_IMAGE_HEADLESS") ?? "sbox-headless:latest" }
+}
+
+pub fn parse_ref(s: Settings, name: str) -> Kind fails { Fault } {
+    if name.is_empty() || name.starts_with("-") || has_space(name) { fail Fault { why: "invalid image reference ${std.text.fmt_quoted(name)}" } }
+    if name == image_for(s, .Headed) { .Headed } else { .Headless }
+}
+
+pub fn kind_of_image(s: Settings, name: str) -> Kind { if name == image_for(s, .Headless) { .Headless } else { .Headed } }
