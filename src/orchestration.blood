@@ -128,7 +128,7 @@ fn reconcile(app: App, r: Record, rows: Option<Vec<Row>>) -> Option<Record> need
         return record_of(app, r.id)
     }
     let state = inspect_state(app, r.id)
-    if state == "running" { return record_of(app, r.id) }
+    if state == "running" || state == "stopping" { return record_of(app, r.id) }
     if state == "stopped" || state == "exited" || state == "created" {
         if r.state != "stopped" { set_state(app, r.id, "stopped", .Null) }
         return record_of(app, r.id)
