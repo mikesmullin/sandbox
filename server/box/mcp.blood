@@ -1,8 +1,8 @@
 namespace sbox.box
 
-const TOOLS: str = r#"[{"name":"sandbox_create","description":"Create and boot a sandbox, then make it the active one. Blocks until it is ready (a headless sandbox takes ~1s, a headed one ~30s). Returns its id.","inputSchema":{"type":"object","properties":{"provider":{"type":"string","description":"The name of the machine that runs it. Leave it out, and the hub picks one. Needed for mounts of another machine than the hub."},"image":{"type":"string","enum":["headed","headless"],"description":"headless = shell only (fast, small). headed = full desktop you can screenshot. Default headed."},"mounts":{"type":"array","description":"Host directories to expose inside the sandbox. This is the ONLY way the sandbox can see the host filesystem.","items":{"type":"object","properties":{"path":{"type":"string","description":"Absolute host path"},"target":{"type":"string","description":"Absolute path inside the sandbox (default: same as path)"},"mode":{"type":"string","enum":["ro","rw"],"description":"Default ro"}},"required":["path"]}},"network":{"type":"boolean","description":"Container network connectivity. Only true is supported today (false would also cut the published ports the sandbox is driven through)."},"repos":{"type":"array","description":"Git repositories to clone into /home/desktop/repos at boot.","items":{"type":"object","properties":{"url":{"type":"string"},"ref":{"type":"string","description":"Branch or tag"}},"required":["url"]}}}}},{"name":"sandbox_list","description":"List every sandbox: id, image kind, state, mounts, the provider that runs it, and which one is active.","inputSchema":{"type":"object","properties":{}}},{"name":"sandbox_use","description":"Make a sandbox the active one. read/write/bash/screenshot act on the active sandbox.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},{"name":"sandbox_destroy","description":"Stop and delete a sandbox. Named volumes persist; host mount paths are never touched.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"sandbox_screenshot","description":"Capture the sandbox desktop as a PNG image. Headed sandboxes only.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"read","description":"Read a file inside the active sandbox. Text comes back as text; images come back as a picture the model can see (downscaled when large).","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}},{"name":"write","description":"Write a file inside the active sandbox, creating parent directories as needed.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}},{"name":"bash","description":"Run a shell command inside the active sandbox. Returns combined stdout and stderr.","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"Seconds."},"cwd":{"type":"string"}},"required":["command"]}}]"#
+const TOOLS: str = r#"[{"name":"sandbox_create","description":"Create and boot a sandbox, then make it the active one. Blocks until it is ready (a headless sandbox takes ~1s, a headed one ~30s). Returns its id.","inputSchema":{"type":"object","properties":{"provider":{"type":"string","description":"The name of the machine that runs it. Leave it out, and the hub picks one. Needed for mounts of another machine than the hub."},"type":{"type":"string","enum":["container","vm"],"description":"container = shares the kernel of its host (default). vm = a Firecracker VM with a kernel of its own; it cannot have mounts."},"image":{"type":"string","enum":["headed","headless"],"description":"headless = shell only (fast, small). headed = full desktop you can screenshot. Default headed."},"mounts":{"type":"array","description":"Host directories to expose inside the sandbox. This is the ONLY way the sandbox can see the host filesystem.","items":{"type":"object","properties":{"path":{"type":"string","description":"Absolute host path"},"target":{"type":"string","description":"Absolute path inside the sandbox (default: same as path)"},"mode":{"type":"string","enum":["ro","rw"],"description":"Default ro"}},"required":["path"]}},"network":{"type":"boolean","description":"Container network connectivity. Only true is supported today (false would also cut the published ports the sandbox is driven through)."},"repos":{"type":"array","description":"Git repositories to clone into /home/desktop/repos at boot.","items":{"type":"object","properties":{"url":{"type":"string"},"ref":{"type":"string","description":"Branch or tag"}},"required":["url"]}}}}},{"name":"sandbox_list","description":"List every sandbox: id, image kind, state, mounts, the provider that runs it, and which one is active.","inputSchema":{"type":"object","properties":{}}},{"name":"sandbox_use","description":"Make a sandbox the active one. read/write/bash/screenshot act on the active sandbox.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},{"name":"sandbox_destroy","description":"Stop and delete a sandbox. Named volumes persist; host mount paths are never touched.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"sandbox_screenshot","description":"Capture the sandbox desktop as a PNG image. Headed sandboxes only.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"read","description":"Read a file inside the active sandbox. Text comes back as text; images come back as a picture the model can see (downscaled when large).","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}},{"name":"write","description":"Write a file inside the active sandbox, creating parent directories as needed.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}},{"name":"bash","description":"Run a shell command inside the active sandbox. Returns combined stdout and stderr.","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"Seconds."},"cwd":{"type":"string"}},"required":["command"]}}]"#
 
-const INSTRUCTIONS: str = "A pool of sandboxes (isolated containers) and the hands to work inside one.\n\nCreate or pick a sandbox first: `sandbox_create` builds and boots one and makes it active; `sandbox_use` points at an existing one. `read`, `write` and `bash` then act INSIDE that active sandbox, never on the host. `image: \"headless\"` is a fast shell-only sandbox; `image: \"headed\"` adds a desktop you can screenshot."
+const INSTRUCTIONS: str = "A pool of sandboxes (isolated containers and VMs) and the hands to work inside one.\n\nCreate or pick a sandbox first: `sandbox_create` builds and boots one and makes it active; `sandbox_use` points at an existing one. `read`, `write` and `bash` then act INSIDE that active sandbox, never on the host. `image: \"headless\"` is a fast shell-only sandbox; `image: \"headed\"` adds a desktop you can screenshot."
 
 pub enum ToolError { Protocol { code: i64, message: str }, Tool(str) }
 
@@ -84,9 +84,13 @@ fn call_tool(app: App, name: str, args: std.json.Value) -> std.json.Value needs 
     }
 }
 
-fn create_payload(args: std.json.Value) -> std.json.Value fails { ToolError } {
+fn create_payload(s: Settings, args: std.json.Value) -> std.json.Value fails { ToolError } {
     let out: Vec<(str, std.json.Value)> = []
-    for key in ["image", "network", "repos"] { if args.get_view(key) is .Some(v) { out.push((key.clone(), v.to_owned())) } }
+    for key in ["type", "image", "network", "repos"] {
+        let .Some(v) = args.get_view(key) else { continue }
+        let name = if key == "image" { v.as_str() ?? "" } else { "" }
+        out.push((key.clone(), if name == "headed" { js(image_for(s, .Headed)) } else if name == "headless" { js(image_for(s, .Headless)) } else { v.to_owned() }))
+    }
     if args.get_view("mounts") is .Some(mounts) {
         if !mounts.is_array() { fail invalid("mounts must be an array") }
         let volumes: Vec<std.json.Value> = []
@@ -148,9 +152,9 @@ fn not_ready(id: str, state: str, error: std.json.Value) -> ToolError {
 }
 
 fn sandbox_create(app: App, args: std.json.Value) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
-    let payload = create_payload(args)?
+    let payload = create_payload(app.settings, args)?
     let wanted: Option<str> = if present(args, "provider") is .Some(w) { .Some(w.as_str() ?? "") } else { .None }
-    let home = choose(app, wanted, is_tied(payload)) catch { e => { if e.status == 400 { fail invalid(e.message) }; fail ToolError.Tool(e.message.clone()) } }
+    let home = choose(app, wanted, is_tied(payload), wants_vm(payload)) catch { e => { if e.status == 400 { fail invalid(e.message) }; fail ToolError.Tool(e.message.clone()) } }
     if home is .Far(peer) { return create_far(app, peer, payload)? }
     let input = validate_create(app.settings, payload) catch {
         e => {
@@ -158,6 +162,7 @@ fn sandbox_create(app: App, args: std.json.Value) -> std.json.Value needs { Sys,
             fail invalid(if list.is_empty() { e.message.clone() } else { std.text.join(list, "; ") })
         }
     }
+    check_vm(app, input) catch { e => { if e.status == 400 { fail invalid(e.message) }; fail ToolError.Tool(e.message.clone()) } }
     let made = start_create(app, input) catch { e => fail ToolError.Tool(e.why.clone()) }
     let id = made.id.clone()
     let limit = create_ms(app)
@@ -177,7 +182,7 @@ fn sandbox_list(app: App) -> std.json.Value needs { Sys, sbox.Data } {
     let items: Vec<std.json.Value> = []
     for x in all {
         let id = field_str(x, "id") ?? ""
-        lines.push("${if id == on { "* " } else { "  " }}$id  ${field_str(x, "kind") ?? ""}  ${field_str(x, "state") ?? ""}${if several { "  ${field_str(copy_of(x, "provider"), "name") ?? ""}" } else { "" }}")
+        lines.push("${if id == on { "* " } else { "  " }}$id  ${field_str(x, "kind") ?? ""}${if (field_str(x, "type") ?? "") == "vm" { " vm" } else { "" }}  ${field_str(x, "state") ?? ""}${if several { "  ${field_str(copy_of(x, "provider"), "name") ?? ""}" } else { "" }}")
         let pairs = pairs_of(x)
         pairs.push(("active", jb(id == on)))
         items.push(jo(pairs))

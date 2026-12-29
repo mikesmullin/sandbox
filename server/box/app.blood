@@ -1,6 +1,6 @@
 namespace sbox.box
 
-pub bundle Sys = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.SystemStdio, std.sys.Random.Live, std.sys.TlsRoots.Live }
+pub bundle Sys = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.SystemStdio, std.sys.Random.Live, std.sys.TlsRoots.Live, std.os.Libc }
 
 pub struct App {
     settings: Settings

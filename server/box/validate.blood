@@ -10,6 +10,7 @@ pub struct CreateInput {
     network: bool
     devices: Vec<str>
     backref: Option<std.json.Value>
+    vm: bool = false
 }
 
 pub struct Invalid { code: str, message: str, details: std.json.Value }
@@ -139,10 +140,31 @@ fn check_backref(raw: std.json.Value, mut problems: Vec<str>) {
     if !is_http_url(field_str(raw, "url") ?? "") { problems.push("backref.url must be an http(s):// URL (max 2048 chars)") }
 }
 
+pub fn check_resources(given: Option<view std.json.Value>, vm: bool, cpus: u64, memory: str, mut problems: Vec<str>) -> (u64, str) {
+    let (n, size) = (cpus, memory.clone())
+    let .Some(r) = given else { return (n, size) }
+    if !r.is_object() { problems.push("resources must be an object"); return (n, size) }
+    let extra = extras(r, ["cpus", "memory"])
+    if !extra.is_empty() { problems.push("resources has unknown field(s): ${std.text.join(extra, ", ")}") }
+    if present(r, "cpus") is .Some(c) {
+        let want = c.as_u64() ?? 99
+        if want <= 32 && !(vm && want == 0) { n = want } else { problems.push(if vm { "resources.cpus must be an integer between 1 and 32 for a VM" } else { "resources.cpus must be 0 (unlimited) or an integer between 1 and 32" }) }
+    }
+    if present(r, "memory") is .Some(m) {
+        let text = m.as_str() ?? ""
+        if !memory_fits(text) { problems.push("resources.memory must look like '2048M' or '2G' (max 65536M)") }
+        else if vm && mebibytes(text) < 256 { problems.push("resources.memory must be at least 256M for a VM") }
+        else { size = text }
+    }
+    (n, size)
+}
+
 pub fn validate_create(s: Settings, body: std.json.Value) -> CreateInput fails { Invalid } {
-    let unknown = extras(body, ["image", "repos", "volumes", "resources", "backref", "network", "devices"])
+    let unknown = extras(body, ["type", "image", "repos", "volumes", "resources", "backref", "network", "devices"])
     if !unknown.is_empty() { fail Invalid { code: "unknown_field", message: "Unknown field(s): ${std.text.join(unknown, ", ")}", details: jo([("fields", strs(unknown))]) } }
     let problems: Vec<str> = []
+    let vm = wants_vm(body)
+    if present(body, "type") is .Some(v) { if !vm && (v.as_str() ?? "") != "container" { problems.push("type must be 'container' (default) or 'vm'") } }
     let kind: Kind = .Headed
     let image = image_for(s, .Headed)
     if present(body, "image") is .Some(v) {
@@ -153,22 +175,8 @@ pub fn validate_create(s: Settings, body: std.json.Value) -> CreateInput fails {
     }
     let repos = match present(body, "repos") { .Some(v) => check_repos(v, mut problems), .None => [] }
     let volumes = match present(body, "volumes") { .Some(v) => check_volumes(v, mut problems), .None => [] }
-    let cpus: u64 = 4
-    let memory: str = "2048M"
-    if present(body, "resources") is .Some(r) {
-        if !r.is_object() { problems.push("resources must be an object") } else {
-            let extra = extras(r, ["cpus", "memory"])
-            if !extra.is_empty() { problems.push("resources has unknown field(s): ${std.text.join(extra, ", ")}") }
-            if present(r, "cpus") is .Some(c) {
-                let n = c.as_u64() ?? 99
-                if n <= 32 { cpus = n } else { problems.push("resources.cpus must be 0 (unlimited) or an integer between 1 and 32") }
-            }
-            if present(r, "memory") is .Some(m) {
-                let text = m.as_str() ?? ""
-                if memory_fits(text) { memory = text } else { problems.push("resources.memory must look like '2048M' or '2G' (max 65536M)") }
-            }
-        }
-    }
+    if vm && !volumes.is_empty() { problems.push("volumes: a VM cannot mount folders or volumes of its host yet; use repos, or copy files in with the tools") }
+    let (cpus, memory) = check_resources(present(body, "resources"), vm, 4, "2048M", mut problems)
     if present(body, "network") is .Some(n) {
         match n.as_bool() {
             .Some(true) => {}
@@ -183,6 +191,10 @@ pub fn validate_create(s: Settings, body: std.json.Value) -> CreateInput fails {
             for i in 0..d.len() {
                 let .Some(x) = d.at_view(i) else { continue }
                 let t = (x.as_str() ?? "").trim()
+                if vm {
+                    match pci_address(t) { .Some(a) => if !devices.contains(a) { devices.push(a) }, .None => problems.push("devices[$i] must be a PCI address such as 0000:01:00.0 for a VM") }
+                    continue
+                }
                 if !t.is_empty() && !t.contains(" ") && !t.contains("\t") && !t.contains("\n") && !t.contains(",") && !t.contains(":") { devices.push(t) }
             }
         }
@@ -190,5 +202,5 @@ pub fn validate_create(s: Settings, body: std.json.Value) -> CreateInput fails {
     let backref: Option<std.json.Value> = .None
     if present(body, "backref") is .Some(v) { check_backref(v, mut problems); backref = .Some(v.to_owned()) }
     if !problems.is_empty() { fail Invalid { code: "invalid_field", message: "Invalid request body", details: jo([("errors", strs(problems))]) } }
-    CreateInput { kind, image, repos, volumes, cpus, memory, network: true, devices, backref }
+    CreateInput { kind, image, repos, volumes, cpus, memory, network: true, devices, backref, vm }
 }

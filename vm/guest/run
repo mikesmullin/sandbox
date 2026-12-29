@@ -1,0 +1,13 @@
+#!/bin/busybox sh
+. /etc/sbox/instance
+set -a
+. /etc/sbox/env
+HOME=/root
+HOSTNAME="$SBOX_NAME"
+CUA_ENV_TOKEN="$SBOX_TOKEN"
+set +a
+unset SBOX_NAME SBOX_TOKEN SBOX_DOOR
+cd "$(cat /etc/sbox/workdir)"
+/etc/sbox/cmd </dev/null >/var/log/sbox.log 2>&1
+echo "the main program ended with $?" >/dev/console
+/bin/busybox reboot

@@ -1,9 +1,10 @@
 namespace sbox.box
 
-const FUNS: [str; 24] = [
+const FUNS: [str; 30] = [
     "box.config", "box.containers", "box.container_create", "box.container", "box.container_delete", "box.viewer", "box.picture", "box.open", "box.thumb", "box.snapshot",
     "box.health", "box.sandboxes", "box.sandbox_create", "box.sandbox", "box.sandbox_delete", "box.gui_tools", "box.gui_tool", "box.gui_rpc", "box.exec_tools", "box.exec_bash", "box.exec_rpc", "box.mcp",
     "box.providers", "box.provider_forget",
+    "box.sandbox_start", "box.sandbox_stop", "box.snaps", "box.snap_take", "box.snap_drop", "box.rollback",
 ]
 
 pub fn is_box_fun(name: str) -> bool { FUNS.any({ f => f == name }) }
@@ -49,6 +50,7 @@ fn tagged(app: App, v: std.json.Value) -> std.json.Value {
     jo(out)
 }
 
+pub fn wants_vm(body: std.json.Value) -> bool { (field_str(body, "type") ?? "") == "vm" }
 pub fn is_tied(body: std.json.Value) -> bool { !elems(body, "volumes").is_empty() || !elems(body, "devices").is_empty() }
 
 fn place(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data } {
@@ -64,7 +66,7 @@ fn place(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data } 
         if name.is_empty() { return no(fun, 400, "invalid_field", "provider must be the name or the id of a provider") }
         wanted = .Some(name)
     }
-    let home = choose(app, wanted, is_tied(body)) catch { e => return no(fun, e.status, e.code, e.message) }
+    let home = choose(app, wanted, is_tied(body), wants_vm(body)) catch { e => return no(fun, e.status, e.code, e.message) }
     let slim = req.clone()
     if body.get_view("provider") is .Some(_) { slim.body = bytes_of(jo([(k.clone(), v.clone()) for (k, v) in pairs_of(body) if k != "provider"]).encode()) }
     match home {
@@ -91,11 +93,11 @@ pub fn far(app: App, peer: str, fun: str, req: Request) -> Response needs { Sys,
     let res = ask(app, peer, fun, req)
     if fun == "box.sandbox_delete" && (res.status == 200 || res.status == 404) { forget_placed(app, id, peer) }
     if fun == "box.sandbox" && res.status == 404 { forget_placed(app, id, peer) }
-    if fun == "box.sandbox" && res.status == 200 {
+    if (fun == "box.sandbox" || fun == "box.sandbox_start" || fun == "box.sandbox_stop" || fun == "box.rollback") && (res.status == 200 || res.status == 202) {
         let doc: Option<std.json.Value> = try std.json.Value.parse_bytes(res.body)
         let found = doc ?? .Null
         refresh_placed(app, id, peer, found)
-        return okay(from_far(app, found, peer))
+        return reply(res.status, from_far(app, found, peer))
     }
     res
 }
@@ -121,6 +123,12 @@ pub fn here(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data
         "box.sandbox_create" => handle_create(app, req)
         "box.sandbox" => match find_tracked(app, id) { .Some(r) => okay(detail(app, r)), .None => deny(404, "not_found", "No such sandbox: $id") }
         "box.sandbox_delete" => remove_sandbox(app, id)
+        "box.sandbox_start" => handle_start(app, id, req)
+        "box.sandbox_stop" => handle_stop(app, id)
+        "box.snaps" => match record_of(app, id) { .Some(r) => okay(jo([("snapshots", snaps_json(r))])), .None => deny(404, "not_found", "No such sandbox: $id") }
+        "box.snap_take" => handle_snap(app, id, req)
+        "box.snap_drop" => handle_snap_drop(app, id, req.hole("snapshot"))
+        "box.rollback" => handle_rollback(app, id, req.hole("snapshot"))
         "box.gui_tools" => guest_list(app, id, .Gui)
         "box.gui_tool" => guest_call(app, req, req.hole("name"), .Gui)
         "box.gui_rpc" => guest_rpc(app, req, .Gui)
@@ -133,6 +141,7 @@ pub fn here(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data
 }
 
 fn remove_container(app: App, id: str) -> Response needs { Sys, sbox.Data } {
+    if is_vm(app, id) { return match (try destroy(app, id)) { .Ok(_) => okay(jo([("deleted", js(id))])), .Err(e) => refuse(500, e.why) } }
     if (try lifecycle(app, "stop", id)) is .Err(e) { return refuse(500, e.why) }
     if (try delete_container(app, id)) is .Err(e) { return refuse(500, e.why) }
     check_inventory(app)

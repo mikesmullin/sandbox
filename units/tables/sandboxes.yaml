@@ -1,18 +1,20 @@
 table: sandboxes
 group: Sandboxes
-doc: One sandbox that this server made. Podman runs the container, and this row says what it is for and how it goes.
+doc: One sandbox that this server made. Podman runs a container and Firecracker a VM, and this row says what it is for and how it goes.
 columns:
-  id: {type: text, pk: true, doc: "Twelve hex digits. The container has the same name."}
-  state: {type: text, not_null: true, options: [creating, cloning, starting, ready, stopped, error], doc: Where it is in its life. The list of the API comes from here, and a check in the background compares it with podman.}
+  id: {type: text, pk: true, doc: "Twelve hex digits. The container or the VM has the same name."}
+  state: {type: text, not_null: true, options: [creating, cloning, starting, ready, stopped, error], doc: Where it is in its life. The list of the API comes from here, and a check in the background compares it with podman and Firecracker.}
+  type: {type: text, not_null: true, default: container, options: [container, vm], doc: "What isolates it. A vm has a kernel of its own."}
   kind: {type: text, not_null: true, options: [headed, headless], doc: "headed has a desktop, headless only a shell."}
   image: {type: text, not_null: true, doc: The container image as it was asked for.}
   mcp_port: {type: int, not_null: true, doc: The port of the desktop tools on this machine.}
   quic_port: {type: int, not_null: true, doc: The UDP port of the video stream on this machine.}
   exec_port: {type: int, not_null: true, doc: The port of the shell tools on this machine. 0 when the image has none.}
-  cpus: {type: int, not_null: true, doc: 0 is without a limit.}
+  door_port: {type: int, not_null: true, default: 0, doc: The port that runs commands as root in a VM. A container has none.}
+  cpus: {type: int, not_null: true, doc: 0 is without a limit. A VM always has a number.}
   memory: {type: text, not_null: true, doc: "The limit, such as 2048M."}
   network: {type: bool, not_null: true, doc: Whether the container has a network.}
-  devices: {type: json, not_null: true, default: [], doc: Devices of this machine that it sees.}
+  devices: {type: json, not_null: true, default: [], doc: Devices of this machine that it sees. For a VM they are PCI addresses.}
   error: {type: json, doc: "{code, message} when it did not start."}
   backref: {type: json, doc: "{system, kind, id, label, url} of what asked for it."}
   active: {type: bool, not_null: true, default: false, doc: Whether the MCP tools read, write and bash work in it. At most one is.}

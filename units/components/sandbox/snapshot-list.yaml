@@ -1,0 +1,62 @@
+component: snapshot-list
+group: Sandboxes
+doc: The snapshots of a VM, the newest first. Going back and removing one take a second click to be sure.
+width: 330px
+props:
+  items: {type: list, default: [], doc: "Each one is {id, name, cpus, memory, size, createdAt}, the oldest first."}
+  now: {type: any, doc: What time it is.}
+  busy: {type: bool, doc: The server works on one of them.}
+  off: {type: str, default: "", doc: Why no new one can be taken now.}
+  problem: {type: str, default: "", doc: What went wrong the last time.}
+  confirm: {type: str, default: "", doc: "What is armed at first: back or drop, with the id behind it."}
+emits:
+  take: "{name}"
+  back: "{id}, from the second click."
+  drop: "{id}, from the second click."
+state:
+  name: ""
+  armed: "=confirm"
+on:
+  name: set name = event.value
+  take: |
+    emit take {name: name}
+    set name = ''
+  key: |
+    when event.key == 'Enter' && !busy && !off: emit take {name: name}
+    when event.key == 'Enter' && !busy && !off: set name = ''
+  back(id): |
+    when armed == 'back ' + id: emit back {id: id}
+    set armed = armed == 'back ' + id ? '' : 'back ' + id
+  drop(id): |
+    when armed == 'drop ' + id: emit drop {id: id}
+    set armed = armed == 'drop ' + id ? '' : 'drop ' + id
+  calm: set armed = ''
+template: |
+  <div class="sn">
+    <div class="sn-new"><input type="text" maxlength="100" aria-label="Name of the snapshot" placeholder="Name, such as before the upgrade" value={name} disabled={busy || off != ''} @input="name" @keydown="key"/><button type="button" disabled={busy || off != ''} @click="take"><i class="ph ph-camera"/>Take</button></div>
+    <p :if="off" class="sn-note">{off}</p>
+    <p :if="problem" class="sn-bad">{problem}</p>
+    <ul><li :for="x in reverse(items)" :key="x.id"><div><b>{x.name || x.id}</b><small>{ago(x.createdAt, now)} · {plural(x.cpus, 'CPU')}, {x.memory} · {round(x.size / 1048576)} MB</small></div><button type="button" class="{armed == 'back ' + x.id ? 'is-armed' : ''}" disabled={busy} title="Take the VM back to this moment. What happened since then is lost." @click="back(x.id)" @focusout="calm"><i class="ph ph-clock-counter-clockwise"/>{armed == 'back ' + x.id ? 'Lose what came after?' : 'Go back'}</button><button type="button" class="{armed == 'drop ' + x.id ? 'is-armed' : ''}" disabled={busy} title="Remove this snapshot" aria-label="Remove the snapshot {x.name || x.id}" @click="drop(x.id)" @focusout="calm"><i class="ph ph-trash"/>{armed == 'drop ' + x.id ? 'Remove?' : ''}</button></li></ul>
+    <p :if="!len(items) && !off" class="sn-note">A snapshot keeps the memory, the disk and the running programs of this moment.</p>
+  </div>
+css: |
+  .sn { display: flex; flex-direction: column; gap: 9px; }
+  .sn-new { display: flex; gap: 7px; }
+  .sn-new input { flex: 1; min-width: 0; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); color: var(--text); font-size: 12.5px; }
+  .sn button { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--text); font-size: 12px; cursor: pointer; }
+  .sn button:hover { background: var(--panel-2); }
+  .sn button:disabled, .sn-new input:disabled { opacity: .5; cursor: default; }
+  .sn button.is-armed { border-color: var(--pastel-red); color: var(--pastel-red); }
+  .sn ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+  .sn li { display: flex; align-items: center; gap: 6px; }
+  .sn li div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .sn b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+  .sn small, .sn-note { color: var(--gray-dim); font-size: 11.5px; }
+  .sn-note, .sn-bad { margin: 0; line-height: 1.45; }
+  .sn-bad { color: var(--pastel-red); font-size: 12px; }
+states:
+  - {name: None yet, props: {}}
+  - {name: Two, props: {now: "2026-01-05T12:10:00Z", items: [{id: 5a420e27, name: before the upgrade, cpus: 4, memory: 2048M, size: 360493056, createdAt: "2026-01-05T11:00:00Z"}, {id: b45c860a, name: "", cpus: 4, memory: 2048M, size: 250310656, createdAt: "2026-01-05T12:08:00Z"}]}}
+  - {name: Sure, props: {confirm: back 5a420e27, now: "2026-01-05T12:10:00Z", items: [{id: 5a420e27, name: clean, cpus: 4, memory: 2048M, size: 360493056, createdAt: "2026-01-05T11:00:00Z"}]}}
+  - {name: At work, props: {busy: true, now: "2026-01-05T12:10:00Z", items: [{id: 5a420e27, name: clean, cpus: 4, memory: 2048M, size: 360493056, createdAt: "2026-01-05T11:00:00Z"}]}}
+  - {name: Stopped, props: {off: "A snapshot needs a running VM.", problem: "firecracker: the disk is full"}}

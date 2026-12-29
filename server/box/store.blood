@@ -25,6 +25,9 @@ pub struct Record {
     updated_at: str
     error: std.json.Value
     backref: Option<std.json.Value>
+    vm: bool = false
+    door_port: u16 = 0
+    snaps: Vec<Snap> = []
 }
 
 pub struct Store {
@@ -70,10 +73,11 @@ fn delete_step(id: str) -> sbox.Step { sbox.Step { sql: "DELETE FROM sandboxes W
 fn record_steps(r: Record, active: bool) -> Vec<sbox.Step> {
     let out: Vec<sbox.Step> = [delete_step(r.id)]
     out.push(sbox.Step {
-        sql: "INSERT INTO sandboxes (id, state, kind, image, mcp_port, quic_port, exec_port, cpus, memory, network, devices, error, backref, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        sql: "INSERT INTO sandboxes (id, state, kind, image, mcp_port, quic_port, exec_port, cpus, memory, network, devices, error, backref, active, created_at, updated_at, type, door_port) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         params: [
             t(r.id), t(r.state), t(r.kind.name()), t(r.image), n(r.mcp_port.to_u64()), n(r.quic_port.to_u64()), n(r.exec_port.to_u64()), n(r.cpus), t(r.memory), yes(r.network),
             t(strs(r.devices).encode()), doc_or_null(r.error), match r.backref { .Some(b) => t(b.encode()), .None => bsqlite.OwnedVal.Null }, yes(active), t(r.created_at), t(r.updated_at),
+            t(if r.vm { "vm" } else { "container" }), n(r.door_port.to_u64()),
         ]
     })
     for i in 0..r.repos.len() {
@@ -87,6 +91,10 @@ fn record_steps(r: Record, active: bool) -> Vec<sbox.Step> {
     for i in 0..r.transitions.len() {
         let x = r.transitions[i]
         out.push(sbox.Step { sql: "INSERT INTO transitions (sandbox_id, position, state, at) VALUES (?, ?, ?, ?)", params: [t(r.id), n(i), t(x.state), t(x.at)] })
+    }
+    for i in 0..r.snaps.len() {
+        let x = r.snaps[i]
+        out.push(sbox.Step { sql: "INSERT INTO snapshots (sandbox_id, position, id, name, cpus, memory, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", params: [t(r.id), n(i), t(x.id), t(x.name), n(x.cpus), t(x.memory), n(x.size), t(x.created_at)] })
     }
     out
 }
@@ -132,7 +140,8 @@ pub fn load_store() -> Store needs { sbox.Data, std.sys.Stdio } {
     let repos = table_rows("SELECT sandbox_id, url, git_ref, cloned, path, error FROM repos ORDER BY sandbox_id, position")
     let volumes = table_rows("SELECT sandbox_id, type, name, path, mount, mode, created FROM volumes ORDER BY sandbox_id, position")
     let moves = table_rows("SELECT sandbox_id, state, at FROM transitions ORDER BY sandbox_id, position")
-    for r in table_rows("SELECT id, state, kind, image, mcp_port, quic_port, exec_port, cpus, memory, network, devices, error, backref, active, created_at, updated_at FROM sandboxes") {
+    let snaps = table_rows("SELECT sandbox_id, id, name, cpus, memory, size, created_at FROM snapshots ORDER BY sandbox_id, position")
+    for r in table_rows("SELECT id, state, kind, image, mcp_port, quic_port, exec_port, cpus, memory, network, devices, error, backref, active, created_at, updated_at, type, door_port FROM sandboxes") {
         let id = sbox.cell(r[0])
         let devices = json_or_none(r[10]) ?? ja([])
         st.records.put(id.clone(), Record {
@@ -142,6 +151,8 @@ pub fn load_store() -> Store needs { sbox.Data, std.sys.Stdio } {
             repos: [Repo { url: sbox.cell(x[1]), git_ref: text_or_none(x[2]), cloned: whole(x[3]) == 1, path: text_or_none(x[4]), error: text_or_none(x[5]) } for x in repos if sbox.cell(x[0]) == id],
             volumes: [Volume { bind: sbox.cell(x[1]) == "bind", name: sbox.cell(x[2]), path: sbox.cell(x[3]), mount: sbox.cell(x[4]), mode: sbox.cell(x[5]), created: whole(x[6]) == 1 } for x in volumes if sbox.cell(x[0]) == id],
             transitions: [Transition { state: sbox.cell(x[1]), at: sbox.cell(x[2]) } for x in moves if sbox.cell(x[0]) == id],
+            vm: sbox.cell(r[16]) == "vm", door_port: whole(r[17]).to_u16(),
+            snaps: [Snap { id: sbox.cell(x[1]), name: sbox.cell(x[2]), cpus: whole(x[3]), memory: sbox.cell(x[4]), size: whole(x[5]), created_at: sbox.cell(x[6]) } for x in snaps if sbox.cell(x[0]) == id],
         })
         if whole(r[13]) == 1 { st.active = .Some(id) }
     }

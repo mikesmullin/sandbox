@@ -1,0 +1,5 @@
+::sysinit:/sbin/sbox-setup
+::once:/sbin/sbox-run
+::respawn:/bin/busybox nc -lk -p 3214 -e /sbin/sbox-door
+::ctrlaltdel:/bin/busybox reboot
+::shutdown:/bin/busybox sync

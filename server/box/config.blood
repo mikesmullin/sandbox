@@ -8,12 +8,13 @@ pub struct Settings {
     pub provider: bool = true
 }
 
-const ENV_NAMES: [str; 32] = [
+const ENV_NAMES: [str; 35] = [
     "HOST", "PORT", "SBOX_ROOT", "SANDBOX2_CONFIG_FILE", "SBOX_LAN_TOKEN", "SBOX_LAN_BIND", "SBOX_UPSTREAM",
     "SANDBOX_RUNTIME", "SANDBOX_IMAGE", "SANDBOX_IMAGE_HEADLESS", "CUA_TOKEN_SECRET", "SBOX_SNAPSHOT_DIR",
     "MCP_DRIVER_TIMEOUT_MS", "SBOX_CREATE_TIMEOUT_MS", "ORCHESTRATION_STATE_FILE", "SBOX_DB", "PATH", "HOME", "USER",
     "XDG_RUNTIME_DIR", "TMPDIR", "LANG", "XDG_CONFIG_HOME", "SBOX_AUTH",
     "SBOX_HUB", "SBOX_HUB_KEY", "SBOX_HUB_LISTEN", "SBOX_PROVIDER_NAME", "SBOX_PROVIDER_BINDS", "HOSTNAME", "SBOX_VIEWER_BIND", "XDG_CACHE_HOME",
+    "XDG_DATA_HOME", "SBOX_VM_HOME", "SBOX_VM_DISK",
 ]
 
 pub fn load_settings(hub: bool, provider: bool, in_project: bool) -> Settings needs { std.sys.Env, std.sys.Fs } {

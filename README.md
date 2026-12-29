@@ -33,11 +33,15 @@ and Blood does the work that a statement cannot. It has its own pages, and
 
 **📖 User guide:** <https://mikesmullin.github.io/sandbox/> — a self-contained tour of the whole sandbox project.
 
-A **sandbox** is a container: an isolated machine with its own filesystem,
-its own ports, and an agent surface on the inside. Which engine actually runs
-it is an implementation detail behind one seam — podman and Apple Containers
-today, room for others later — and nothing above that seam knows which one it
-got.
+A **sandbox** is an isolated machine with its own filesystem, its own ports, and
+an agent surface on the inside. There are two types:
+
+- a **container** shares the kernel of its machine and starts from podman, docker
+  or Apple Containers. Which one is a setting, and nothing above that seam knows
+  which one it got.
+- a **VM** has a kernel of its own, in [Firecracker](https://firecracker-microvm.github.io/).
+  It can start again with other CPUs and memory, and go back to a snapshot. See
+  [VMs](#vms).
 
 ![The wall](docs/screenshot.png)
 
@@ -124,12 +128,18 @@ POST   /api/orchestration/sandboxes       create + boot (202, then poll)
 GET    /api/orchestration/sandboxes       list tracked sandboxes (no tokens)
 GET    /api/orchestration/sandboxes/:id   detail (includes the sandbox token)
 DELETE /api/orchestration/sandboxes/:id   stop + delete (volumes persist)
+POST   /api/orchestration/sandboxes/:id/start   start a stopped one (202); a VM takes {resources}
+POST   /api/orchestration/sandboxes/:id/stop    stop it and keep its disk
+GET    /api/orchestration/sandboxes/:id/snapshots                  the snapshots of a VM
+POST   /api/orchestration/sandboxes/:id/snapshots                  take one: {name}
+POST   /api/orchestration/sandboxes/:id/snapshots/:sid/rollback    go back to it
+DELETE /api/orchestration/sandboxes/:id/snapshots/:sid             delete it
 GET    /api/orchestration/healthz
 ```
 
 The lifecycle is a background pipeline: `creating → starting → cloning →
 ready`, persisted to SQLite (`data/sbox.db`, tables `sandboxes`, `repos`,
-`volumes` and `transitions`). The CLI is the source of truth for whether a
+`volumes`, `snapshots` and `transitions`). The CLI is the source of truth for whether a
 sandbox still exists. The two lists do not wait for it: they answer from SQLite
 (`sandboxes`, and `containers` for what runs), and a check in the background
 compares that with the CLI. The detail of one sandbox is checked on every read.
@@ -284,6 +294,75 @@ podman build -t sbox-headless:latest -f desktop/Containerfile.headless desktop/
 
 `SANDBOX_IMAGE` and `SANDBOX_IMAGE_HEADLESS` override the two tags.
 
+## VMs
+
+```bash
+scripts/vm.sh all                                 # once: Firecracker, a kernel, and both images
+curl -X POST localhost:3000/api/orchestration/sandboxes -H 'content-type: application/json' \
+  -d '{"type": "vm", "image": "sbox-desktop:latest", "resources": {"cpus": 4, "memory": "4G"}}'
+```
+
+`type` is `container` (the default) or `vm`. The names of the images are the same
+for both: `scripts/vm.sh image sbox-desktop:latest` makes the VM image from that
+container image, with the same programs in it. Run it again after a build of the
+container image. VMs that exist keep the image they started with.
+
+The machine needs Linux on x86-64 and the right to use `/dev/kvm`, with `pasta`,
+`ip` and `mkfs.ext4`. No root. The kernel build needs a C compiler, `make`,
+`flex`, `bison`, `bc` and the headers of libelf.
+
+| | |
+|---|---|
+| resources | 1 to 32 CPUs, 256M to 64G. Give others with `start`, after a stop |
+| disk | the image is read-only and shared. Each VM writes to a sparse disk of its own, 20G at most (`vm.disk`) |
+| network | each VM is alone in a network namespace. It reaches the internet, and its ports are on 127.0.0.1 of the machine |
+| files | `data/vm/<id>/`, and `~/.local/share/sbox/vm` for what all VMs share (`vm.home` or `SBOX_VM_HOME`) |
+| restart of sbox | the VMs go on, as containers do |
+| not possible | `volumes`. Use `repos`, or the tools `read` and `write` |
+
+### Snapshots
+
+A snapshot has the memory, the disk and the running programs of one moment. The
+VM stands still while it is taken: under a second with 512M of memory, about 3
+seconds with 3G. Going back takes about a quarter of a second, also for a
+stopped VM, and loses what came after. The VM has the CPUs and the memory of the
+snapshot then. Open network connections are gone, and the clock is set right.
+
+A snapshot takes up to the memory of the VM plus what its disk holds. It belongs
+to its VM, and is deleted with it.
+
+### A graphics card, or another PCI device
+
+`"devices": ["0000:01:00.0"]` gives a VM that device alone, through VFIO. In
+Firecracker 1.19 this is a developer preview. The host cannot use the device
+meanwhile, so do not take the card that drives your screen. An administrator
+prepares it once per boot, with all devices of its IOMMU group:
+
+```bash
+dev=0000:01:00.0
+ls /sys/bus/pci/devices/$dev/iommu_group/devices             # repeat the next lines for each one
+modprobe vfio-pci
+echo $dev > /sys/bus/pci/devices/$dev/driver/unbind
+echo vfio-pci > /sys/bus/pci/devices/$dev/driver_override
+echo $dev > /sys/bus/pci/drivers_probe
+chown YOU /dev/vfio/$(basename $(readlink /sys/bus/pci/devices/$dev/iommu_group))
+```
+
+All memory of such a VM stays locked, so the service needs a higher limit. Put
+this in `/etc/systemd/system/user@.service.d/memlock.conf`, and
+`LimitMEMLOCK=infinity` in `sbox-b.service` too, then log in again:
+
+```ini
+[Service]
+LimitMEMLOCK=infinity
+```
+
+- A VM with a device has no snapshots: Firecracker cannot save its state.
+- The device must have MSI-X.
+- The images have no driver for graphics cards. Add it to the container image,
+  built for the kernel in `scripts/vm.sh`.
+- A provider on another machine never lends devices.
+
 ## The viewer plane on the LAN
 
 The control plane stays loopback (`HOST`, default `127.0.0.1:3000`) and every
@@ -404,6 +483,9 @@ sbox-b/
 │       ├── container_cli.blood   THE RUNTIME PORT — Apple `container` ⇄ podman, image matrix
 │       ├── containers.blood      lifecycle, HMAC tokens, readiness, viewer URLs
 │       ├── orchestration.blood   AJCS lifecycle (with validate.blood and store.blood)
+│       ├── vm.blood              THE VMs — Firecracker, disks, network, snapshots
+│       ├── power.blood           start, stop, snapshots and rollback over HTTP
+│       ├── call.blood            `sbox --call`, which runs a command in a VM
 │       ├── legacy.blood          takes over the state file of older versions
 │       ├── hub.blood             THE POOL — providers, who has what, where a new one goes
 │       ├── provider.blood        the other end: calls the hub, and does what it asks
@@ -419,8 +501,9 @@ sbox-b/
 │       ├── http.blood, wire.blood, util.blood
 │       └── lan.blood             sbox-lan, the LAN gateway (only POST /mcp)
 ├── units/                        api, tables, pages, components, collections — see docs/units.md
-├── scripts/                      dev.sh, tools.sh, units.sh (the contract of all units), shot.sh, clicks.mjs
+├── scripts/                      dev.sh, tools.sh, vm.sh, units.sh (the contract of all units), shot.sh, clicks.mjs
 ├── desktop/                      the guest image (Containerfile + assets)
+├── vm/                           what a VM has on top of it: init, and the kernel options
 ├── docs/                         the three API contracts, and units.md
 └── spike/                        upstream reference material — see spike/README.md
 ```
@@ -441,8 +524,18 @@ other module issues the same calls and never learns which engine answered.
 | **Apple Containers** (`container`) | supported | macOS; where the project started |
 | others | not yet | the adapter is one `match` arm wide |
 
-`SANDBOX_RUNTIME` forces a choice; otherwise the first of `container`,
-`podman`, `docker` on `PATH` wins.
+This is about sandboxes of the type `container`. `runtime` picks the engine, in
+`config.yaml` or `~/.config/sbox/config.yaml`, and `SANDBOX_RUNTIME` goes before
+it. Without either the first of `container`, `podman`, `docker` on `PATH` wins.
+`nix` is a known name without an engine yet: a create says so.
+
+```yaml
+container:
+  runtime: podman
+vm:
+  home: ~/.local/share/sbox/vm
+  disk: 20G
+```
 
 Internally the modules speak one fixed vocabulary — `ls`, `inspect`, `create
 -p h:g -c N -m MEM --name ID -e K=V IMAGE`, `start|stop|rm`, `volume create`,

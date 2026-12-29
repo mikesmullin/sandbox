@@ -1,0 +1,140 @@
+namespace sbox.box
+
+const THAW_MS: u64 = 30_000
+
+fn claim(app: App, id: str) -> bool { app.store.with { st => if st.in_flight.contains(id) { false } else { st.in_flight.push(id.clone()); true } } }
+
+fn release(app: App, id: str) { app.store.with { st => st.in_flight.retain { x => x != id } } }
+
+fn forget_serving(app: App, id: str) {
+    app.store.with { st => { let _ = st.known_good.remove(id) } }
+    forget_readiness(app, id)
+}
+
+fn busy(id: str) -> Response { deny(409, "sandbox_busy", "Sandbox $id is busy with another change. Ask again when it is done.") }
+fn unknown(id: str) -> Response { deny(404, "not_found", "No such sandbox: $id") }
+
+fn small_body(req: Request, allowed: Vec<str>) -> std.json.Value fails { Refusal } {
+    let body = driver_body(req)?
+    known_only(body, allowed)?
+    body
+}
+
+pub fn snaps_json(r: Record) -> std.json.Value { ja([snap_json(x) for x in r.snaps]) }
+fn snap_json(x: Snap) -> std.json.Value { jo([("id", js(x.id)), ("name", js(x.name)), ("cpus", jn(x.cpus)), ("memory", js(x.memory)), ("size", jn(x.size)), ("createdAt", js(x.created_at))]) }
+
+fn handle_start(app: App, id: str, req: Request) -> Response needs { Sys, sbox.Data } {
+    let body = small_body(req, ["resources"]) catch { e => return e.res.clone() }
+    if !claim(app, id) { return if record_of(app, id) is .Some(_) { busy(id) } else { unknown(id) } }
+    let res = begin_start(app, id, body)
+    if res.status != 202 { release(app, id) }
+    res
+}
+
+fn begin_start(app: App, id: str, body: std.json.Value) -> Response needs { Sys, sbox.Data } {
+    let .Some(old) = record_of(app, id) else { return unknown(id) }
+    let .Some(r) = reconcile(app, old, rows_or_none(app)) else { return unknown(id) }
+    if is_live(r.state) { return deny(409, "already_running", "Sandbox $id is not stopped (state: ${r.state}). Stop it first.") }
+    if !r.vm && present(body, "resources") is .Some(_) { return deny(400, "invalid_field", "Only a VM can start with other resources. A container keeps what it was made with.") }
+    if r.vm {
+        let problems: Vec<str> = []
+        let (cpus, memory) = check_resources(present(body, "resources"), true, r.cpus, r.memory, mut problems)
+        if !problems.is_empty() { return invalid_fields(problems).res.clone() }
+        if vm_lack(app.settings) is .Some(why) { return deny(503, "vm_unavailable", "${app.me.name} cannot run VMs: $why.") }
+        check_devices(r.devices, memory) catch { e => return deny(e.status, e.code, e.message) }
+        change(app, id, { x => { x.cpus = cpus; x.memory = memory.clone() } })
+    }
+    forget_serving(app, id)
+    set_state(app, id, "starting", .Null)
+    let _ = app.jobs.send("start $id")
+    let .Some(now) = record_of(app, id) else { return unknown(id) }
+    reply(202, detail(app, now))
+}
+
+fn handle_stop(app: App, id: str) -> Response needs { Sys, sbox.Data } {
+    let .Some(r) = record_of(app, id) else { return unknown(id) }
+    if !claim(app, id) { return busy(id) }
+    let done = try { if r.vm { halt_vm(app, id) } else { lifecycle(app, "stop", id)? } }
+    forget_serving(app, id)
+    release(app, id)
+    if done is .Err(e) { return deny(502, "upstream_error", first_line(e.why)) }
+    let after = find_tracked(app, id)
+    check_inventory(app)
+    match after { .Some(x) => okay(detail(app, x)), .None => unknown(id) }
+}
+
+fn not_vm(id: str) -> Response { deny(409, "not_applicable", "Sandbox $id is a container. Only a VM has snapshots.") }
+
+fn handle_snap(app: App, id: str, req: Request) -> Response needs { Sys, sbox.Data } {
+    let body = small_body(req, ["name"]) catch { e => return e.res.clone() }
+    let name = (field_str(body, "name") ?? "").trim().clone()
+    if name.len() > 100 || (present(body, "name") is .Some(v) && !v.is_str()) { return invalid_fields(["name must be a string of at most 100 characters"]).res.clone() }
+    let .Some(r) = record_of(app, id) else { return unknown(id) }
+    if !r.vm { return not_vm(id) }
+    if !r.devices.is_empty() { return deny(409, "not_applicable", "Sandbox $id has a device of the machine, and Firecracker cannot save the state of one.") }
+    if !claim(app, id) { return busy(id) }
+    let res = take_snap(app, id, name)
+    release(app, id)
+    res
+}
+
+fn take_snap(app: App, id: str, name: str) -> Response needs { Sys, sbox.Data } {
+    let .Some(r) = record_of(app, id) else { return unknown(id) }
+    if r.state != "ready" || !is_awake(app, id) { return deny(409, "sandbox_not_ready", "Sandbox $id is not ready (state: ${r.state}). A snapshot needs a running VM.") }
+    let snap = freeze(app, r, name) catch { e => return deny(502, "snapshot_failed", first_line(e.why)) }
+    change(app, id, { x => x.snaps.push(snap.clone()) })
+    reply(201, snap_json(snap))
+}
+
+fn snap_of(r: Record, sid: str) -> Option<Snap> {
+    for x in r.snaps { if x.id == sid { return .Some(x.clone()) } }
+    .None
+}
+
+fn no_snap(id: str, sid: str) -> Response { deny(404, "snapshot_not_found", "Sandbox $id has no snapshot $sid.") }
+
+fn handle_snap_drop(app: App, id: str, sid: str) -> Response needs { Sys, sbox.Data } {
+    if !claim(app, id) { return if record_of(app, id) is .Some(_) { busy(id) } else { unknown(id) } }
+    let res = drop_snap(app, id, sid)
+    release(app, id)
+    res
+}
+
+fn drop_snap(app: App, id: str, sid: str) -> Response needs { Sys, sbox.Data } {
+    let .Some(r) = record_of(app, id) else { return unknown(id) }
+    let .Some(x) = snap_of(r, sid) else { return no_snap(id, sid) }
+    let at = "${vm_dir(app, id)}/snapshots/${x.id}"
+    if has_file(at) { std.sys.Fs.remove_tree(at) catch { e => return deny(502, "snapshot_failed", "$at: $e") } }
+    change(app, id, { y => y.snaps.retain { s => s.id != sid } })
+    okay(jo([("id", js(sid)), ("deleted", jb(true))]))
+}
+
+fn handle_rollback(app: App, id: str, sid: str) -> Response needs { Sys, sbox.Data } {
+    if !claim(app, id) { return if record_of(app, id) is .Some(_) { busy(id) } else { unknown(id) } }
+    let res = roll_back(app, id, sid)
+    release(app, id)
+    check_inventory(app)
+    res
+}
+
+fn roll_back(app: App, id: str, sid: str) -> Response needs { Sys, sbox.Data } {
+    let .Some(old) = record_of(app, id) else { return unknown(id) }
+    let .Some(x) = snap_of(old, sid) else { return no_snap(id, sid) }
+    if vm_lack(app.settings) is .Some(why) { return deny(503, "vm_unavailable", "${app.me.name} cannot run VMs: $why.") }
+    forget_serving(app, id)
+    set_state(app, id, "starting", .Null)
+    change(app, id, { r => { r.cpus = x.cpus; r.memory = x.memory.clone() } })
+    let .Some(r) = record_of(app, id) else { return unknown(id) }
+    if (try thaw(app, r, sid)) is .Err(e) {
+        let on = is_awake(app, id)
+        if on { change(app, id, { y => { y.cpus = old.cpus; y.memory = old.memory.clone() } }) }
+        set_state(app, id, if on { "ready" } else { "stopped" }, .Null)
+        return deny(502, "rollback_failed", first_line(e.why))
+    }
+    set_clock(app, id)
+    let until = now_ms() + THAW_MS
+    while now_ms() < until && !record_serving(app, r) { pause(50) }
+    set_state(app, id, if record_serving(app, r) { "ready" } else { "starting" }, .Null)
+    let .Some(now) = record_of(app, id) else { return unknown(id) }
+    okay(detail(app, now))
+}

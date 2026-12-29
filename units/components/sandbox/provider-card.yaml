@@ -22,7 +22,7 @@ on:
 template: |
   <article class="pc {machine.online ? '' : 'is-off'}">
     <header><i class="ph ph-{machine.local ? 'house-simple' : 'hard-drives'}"/><b>{machine.name}</b><span class="pc-state">{machine.online ? 'online' : 'offline'}</span></header>
-    <dl><div><dt>Sandboxes</dt><dd>{machine.sandboxes}{machine.running ? ', ' + machine.running + ' running' : ''}</dd></div><div><dt>CPUs</dt><dd>{machine.cpus}</dd></div><div><dt>Memory</dt><dd>{memory}</dd></div><div><dt>Engine</dt><dd>{machine.runtime || 'none'}</dd></div></dl>
+    <dl><div><dt>Sandboxes</dt><dd>{machine.sandboxes}{machine.running ? ', ' + machine.running + ' running' : ''}</dd></div><div><dt>CPUs</dt><dd>{machine.cpus}</dd></div><div><dt>Memory</dt><dd>{memory}</dd></div><div><dt>Engine</dt><dd>{join(filter([machine.runtime, machine.vms ? 'VMs' : ''], x => x), ', ') || 'none'}</dd></div></dl>
     <div class="pc-bar" role="img" aria-label="{used}% of the memory is in use"><i style="width:{used}%"/></div>
     <footer><small>{note}</small><button :if="!machine.online" type="button" class="{armed ? 'is-armed' : ''}" @click="forget" @focusout="calm">{armed ? 'Forget it and its sandboxes?' : 'Forget'}</button></footer>
   </article>

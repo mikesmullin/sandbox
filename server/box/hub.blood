@@ -24,6 +24,7 @@ pub struct Peer {
     running: u64 = 0
     runtime: str = ""
     binds: bool = false
+    vms: bool = false
     containers: Vec<std.json.Value> = []
 }
 
@@ -164,6 +165,7 @@ fn greet(mut p: std.sys.Poller, mut c: End, token: str) -> Option<Hello> needs {
         peer: Peer {
             id, session, name: clip_chars(field_str(doc, "name") ?? "provider", 64), heard: now_ms(), seen: now_iso(), cpus: if cpus == 0 { 1 } else { cpus }, memory: field_u64(doc, "memory") ?? 0,
             free: field_u64(doc, "free") ?? 0, runtime: field_str(doc, "runtime") ?? "", binds: match doc.get_view("binds") { .Some(b) => b.as_bool() ?? false, .None => false },
+            vms: flag(doc, "vms", false),
         }
     })
 }
@@ -285,6 +287,7 @@ fn take_report(app: App, session: str, text: str) needs { Sys, sbox.Data } {
         p.heard = now
         if field_u64(doc, "free") is .Some(x) { p.free = x }
         if field_u64(doc, "running") is .Some(x) { p.running = x }
+        p.vms = flag(doc, "vms", p.vms)
         if doc.get_view("containers") is .Some(x) { p.containers = items_of(x) }
     } })
     let .Some(list) = doc.get_view("sandboxes") else { return }
@@ -334,7 +337,7 @@ pub fn placed_docs(app: App) -> Vec<std.json.Value> {
 pub fn placed_count(app: App) -> u64 { app.pool.with { s => s.placed.len() } }
 pub fn is_placed(app: App, id: str) -> bool { app.pool.with { s => s.placed.contains(id) } }
 
-fn slim_doc(doc: std.json.Value) -> std.json.Value { jo([(k.clone(), v.clone()) for (k, v) in pairs_of(doc) if k != "token" && k != "transitions" && k != "cpus" && k != "memory" && k != "updatedAt"]) }
+fn slim_doc(doc: std.json.Value) -> std.json.Value { jo([(k.clone(), v.clone()) for (k, v) in pairs_of(doc) if k != "token" && k != "transitions" && k != "cpus" && k != "memory" && k != "updatedAt" && k != "snapshots" && k != "devices"]) }
 
 fn refresh_placed(app: App, id: str, peer: str, doc: std.json.Value) needs { Sys, sbox.Data } {
     let slim = slim_doc(doc)
@@ -425,19 +428,22 @@ fn is_busier(a: Peer, b: Peer) -> bool {
     if x == y { a.free < b.free } else { x > y }
 }
 
-pub fn choose(app: App, wanted: Option<str>, tied: bool) -> Home needs { std.sys.Fs } fails { Refused } {
+pub fn choose(app: App, wanted: Option<str>, tied: bool, vm: bool) -> Home needs { std.sys.Fs } fails { Refused } {
     let all = app.pool.with { s => s.peers.values() }
-    let on: Vec<Peer> = [p.clone() for p in all if p.online()]
-    let here = app.settings.provider
+    let up: Vec<Peer> = [p.clone() for p in all if p.online()]
+    let on: Vec<Peer> = [p.clone() for p in up if !vm || p.vms]
+    let here = app.settings.provider && (!vm || wanted is .Some(_) || on.is_empty() || runs_vms(app))
     if wanted is .Some(w) {
         if here && (w == app.me.id || w == app.me.name) { return .Here }
         for p in on { if p.id == w { return .Far(p.id.clone()) } }
         for p in on { if p.name == w { return .Far(p.id.clone()) } }
+        if up.any({ p => p.id == w || p.name == w }) { fail Refused { status: 503, code: "vm_unavailable", message: "The provider $w cannot run VMs." } }
         if all.any({ p => p.id == w || p.name == w }) { fail Refused { status: 503, code: "provider_offline", message: "The provider $w is offline." } }
         let names = [p.name.clone() for p in on]
         if here { names.push(app.me.name.clone()) }
         fail Refused { status: 400, code: "unknown_provider", message: "There is no provider $w. ${if names.is_empty() { "None is online." } else { "Online: ${std.text.join(names, ", ")}." }}" }
     }
+    if on.is_empty() && !here && !up.is_empty() { fail Refused { status: 503, code: "vm_unavailable", message: "No provider that is online can run VMs." } }
     if on.is_empty() { if here { return .Here }; fail Refused { status: 503, code: "no_provider", message: "No provider is online." } }
     if tied {
         if here { return .Here }
@@ -552,7 +558,7 @@ pub fn providers_json(app: App) -> std.json.Value needs { std.sys.Fs } {
     let out: Vec<std.json.Value> = []
     if app.settings.provider {
         let boxes = app.store.with { st => st.records.len() }
-        out.push(peer_json(Peer { id: app.me.id.clone(), name: app.me.name.clone(), session: "here", cpus: app.me.cpus, memory: app.me.memory, free: free_memory(), running: live_here(app), runtime: runtime_name(app), binds: true }, boxes, true))
+        out.push(peer_json(Peer { id: app.me.id.clone(), name: app.me.name.clone(), session: "here", cpus: app.me.cpus, memory: app.me.memory, free: free_memory(), running: live_here(app), runtime: runtime_name(app), binds: true, vms: runs_vms(app) }, boxes, true))
     }
     all.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for p in all { let mine = [c.clone() for c in counts if c == p.id]; out.push(peer_json(p, mine.len(), false)) }
@@ -565,7 +571,7 @@ fn peer_json(p: Peer, boxes: u64, local: bool) -> std.json.Value {
     let on = p.online()
     jo([
         ("id", js(p.id)), ("name", js(p.name)), ("local", jb(local)), ("online", jb(on)), ("cpus", jn(p.cpus)), ("memory", jn(p.memory)), ("free", if on { jn(p.free) } else { .Null }), ("running", jn(if on { p.running } else { 0 })),
-        ("sandboxes", jn(boxes)), ("runtime", js(p.runtime)), ("binds", if on { jb(p.binds) } else { .Null }), ("lastSeen", if local || on { .Null } else { js(p.seen) }),
+        ("sandboxes", jn(boxes)), ("runtime", js(p.runtime)), ("binds", if on { jb(p.binds) } else { .Null }), ("vms", if on { jb(p.vms) } else { .Null }), ("lastSeen", if local || on { .Null } else { js(p.seen) }),
     ])
 }
 

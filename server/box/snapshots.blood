@@ -3,9 +3,9 @@ namespace sbox.box
 fn snap_dir(app: App) -> str { app.settings.var("SBOX_SNAPSHOT_DIR") ?? "/tmp/sandbox2-snapshots" }
 
 pub fn capture_snapshot(app: App, id: str) -> Option<std.json.Value> needs { Sys } {
-    let .Some(rt) = app.runtime else { return .None }
-    let cmd = std.sys.command(rt.bin)
-    for a in ["exec", id.clone(), "import", "-window", "root", "PNG:-"] { std.sys.arg(mut cmd, a) }
+    let argv: Vec<str> = if is_vm(app, id) { ["desktop-env"] } else { [] }
+    argv.append_cloned(["import", "-window", "root", "PNG:-"])
+    let cmd = guest_exec(app, id, argv, false) catch { _ => return .None }
     std.sys.timeout(mut cmd, 10_000_000_000)
     let ran = try std.sys.run_bytes(cmd, 0)
     let .Ok(out) = ran else { return .None }

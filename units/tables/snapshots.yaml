@@ -1,0 +1,13 @@
+table: snapshots
+group: Sandboxes
+doc: A moment of a VM to go back to. Its files are in data/vm/<sandbox>/snapshots/<id>, with the memory, the disk and the state of the machine.
+key: [sandbox_id, position]
+columns:
+  sandbox_id: {type: text, not_null: true, ref: sandboxes.id, on_delete: cascade, doc: The VM.}
+  position: {type: int, not_null: true, doc: "Its place in the order, the oldest first."}
+  id: {type: text, not_null: true, doc: Eight hex digits. The folder has the same name.}
+  name: {type: text, not_null: true, doc: What its maker calls it. It can be empty.}
+  cpus: {type: int, not_null: true, doc: How many CPUs the VM had.}
+  memory: {type: text, not_null: true, doc: How much memory the VM had.}
+  size: {type: int, not_null: true, doc: How many bytes of the disk its files take.}
+  created_at: {type: time, not_null: true, doc: When it was taken.}

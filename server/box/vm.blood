@@ -1,0 +1,415 @@
+namespace sbox.box
+
+const GUEST_DOOR: u64 = 3214
+const HATCH_MS: u64 = 15_000
+const HALT_MS: u64 = 8_000
+const COPY_MS: u64 = 600_000
+const DOOR_MS: u64 = 60_000
+const RELEASE_MS: u64 = 2_000
+
+const NET: str = r#"set -e
+PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
+echo 1 >/proc/sys/net/ipv6/conf/all/disable_ipv6
+echo 1 >/proc/sys/net/ipv6/conf/default/disable_ipv6
+ip link set up0 down
+ip link set up0 address 06:00:00:00:00:01
+ip link add br0 type bridge mcast_snooping 0
+ip tuntap add tap0 mode tap
+ip link set up0 master br0
+ip link set tap0 master br0
+for d in up0 tap0 br0; do ip link set $d multicast off arp off up; done
+exec "$@"
+"#
+
+const HATCH: str = r#"exec </dev/null >"$1" 2>&1; ulimit -l "$(ulimit -H -l)"; shift; exec "$@""#
+
+pub struct Snap { id: str, name: str, cpus: u64, memory: str, size: u64, created_at: str }
+
+fn under_home(s: Settings, path: str) -> str { if path.starts_with("~/") { "${s.var("HOME") ?? "."}${path[1..]}" } else { path.clone() } }
+
+fn vm_home(s: Settings) -> str {
+    if s.choice("SBOX_VM_HOME", "vm", "home") is .Some(p) { return under_home(s, p) }
+    "${s.filled("XDG_DATA_HOME") ?? "${s.var("HOME") ?? "."}/.local/share"}/sbox/vm"
+}
+
+fn system_program(bin: str) -> str needs { std.sys.Fs } {
+    for dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] { if is_program("$dir/$bin") { return "$dir/$bin" } }
+    bin.clone()
+}
+
+fn vm_dir(app: App, id: str) -> str { "${app.settings.root}/data/vm/$id" }
+fn door_key(app: App, id: str) -> str { container_token(app, "door $id") }
+
+fn has_file(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) { .Ok(_) => true, .Err(_) => false }
+}
+
+fn vm_image(s: Settings, name: str) -> Option<str> needs { std.sys.Fs } {
+    let plain = (std.text.strip_prefix(name, "localhost/") ?? name).clone()
+    let whole = if plain.contains(":") { plain } else { "$plain:latest" }
+    let dir = "${vm_home(s)}/images/${std.text.replace(std.text.replace(whole, "/", "_"), ":", "_")}"
+    let link: Option<str> = try std.sys.Fs.read_link("$dir/current")
+    let .Some(file) = link else { return .None }
+    if has_file("$dir/$file") { .Some("$dir/$file") } else { .None }
+}
+
+pub fn vm_lack(s: Settings) -> Option<str> needs { std.sys.Fs } {
+    let home = vm_home(s)
+    for f in ["firecracker", "vmlinux"] { if !has_file("$home/$f") { return .Some("there is no $home/$f. scripts/vm.sh makes it") } }
+    for bin in ["pasta", "setsid", "unshare", "mkfs.ext4", "ip"] { if !on_path(s, system_program(bin)) { return .Some("the program $bin is not on the PATH") } }
+    match move (try std.sys.Fs.open("/dev/kvm", .ReadWrite)) {
+        .Ok(fd) => { std.sys.Fs.close_quiet(move fd); .None }
+        .Err(_) => .Some("/dev/kvm cannot be opened")
+    }
+}
+
+pub fn runs_vms(app: App) -> bool needs { std.sys.Fs } { app.settings.provider && vm_lack(app.settings) is .None }
+
+pub fn mebibytes(spec: str) -> u64 {
+    let b: [u8] = spec
+    if b.len() < 2 { return 0 }
+    let unit = b[b.len() - 1]
+    let n: Option<u64> = try std.text.parse_u64(spec[0..b.len() - 1])
+    (n ?? 0) * (if unit == 'G' || unit == 'g' { 1024 } else { 1 })
+}
+
+pub fn pci_address(text: str) -> Option<str> {
+    let t = std.text.lower(text.trim())
+    let full = if t.len() == 7 { "0000:$t" } else { t }
+    let b: [u8] = full
+    if b.len() != 12 || b[4] != ':' || b[7] != ':' || b[10] != '.' { return .None }
+    for i in 0..12 { if i != 4 && i != 7 && i != 10 && std.enc.hex_nibble(b[i]) is .None { return .None } }
+    .Some(full)
+}
+
+fn link_name(path: str) -> str needs { std.sys.Fs } {
+    let to: Option<str> = try std.sys.Fs.read_link(path)
+    let parts = std.text.split(to ?? "", "/")
+    parts[parts.len() - 1].clone()
+}
+
+fn locked_memory() -> u64 needs { std.sys.Fs } {
+    for line in std.text.lines(std.sys.Fs.read_text("/proc/self/limits") ?? "") {
+        if !line.starts_with("Max locked memory") { continue }
+        let parts = std.text.split_whitespace(line)
+        let most = parts.get_cloned(4) ?? "0"
+        let n: Option<u64> = try std.text.parse_u64(most)
+        return if most == "unlimited" { 1 << 60 } else { n ?? 0 }
+    }
+    0
+}
+
+fn check_devices(devices: Vec<str>, memory: str) needs { Sys } fails { Refused } {
+    for d in devices {
+        let at = "/sys/bus/pci/devices/$d"
+        if !has_file(at) { fail Refused { status: 400, code: "invalid_field", message: "This machine has no PCI device $d." } }
+        if link_name("$at/iommu_group").is_empty() { fail Refused { status: 409, code: "device_unavailable", message: "$d has no IOMMU group. The IOMMU must be on in the firmware and in the kernel." } }
+        for e in std.sys.Fs.list("$at/iommu_group/devices") ?? [] {
+            let kind = (std.sys.Fs.read_text("/sys/bus/pci/devices/${e.name}/class") ?? "").trim()
+            let driver = link_name("/sys/bus/pci/devices/${e.name}/driver")
+            if kind.starts_with("0x0604") || driver == "vfio-pci" { continue }
+            fail Refused { status: 409, code: "device_unavailable", message: "${if e.name == d { d.clone() } else { "${e.name}, which shares its IOMMU group with $d," }} ${if driver.is_empty() { "has no driver" } else { "belongs to the driver $driver" }}. An administrator must bind it to vfio-pci first. The README says how." }
+        }
+    }
+    for d in devices {
+        let group = "/dev/vfio/${link_name("/sys/bus/pci/devices/$d/iommu_group")}"
+        let until = now_ms() + RELEASE_MS
+        while true { match move (try std.sys.Fs.open(group, .ReadWrite)) {
+            .Ok(fd) => { std.sys.Fs.close_quiet(move fd); break }
+            .Err(e) => {
+                if now_ms() < until && e.kind is .Other { code: 16 } { pause(50); continue }
+                fail Refused { status: 409, code: "device_unavailable", message: match e.kind {
+                .Denied | .NotPermitted => "This service may not open $group, the IOMMU group of $d. An administrator must give it the right. The README says how."
+                .Other { code } => if code == 16 { "$d is in use by another VM or program." } else { "$group: $e" }
+                _ => "$group: $e"
+            } }
+            }
+        } }
+    }
+    if !devices.is_empty() && locked_memory() < mebibytes(memory) * 1_048_576 { fail Refused { status: 409, code: "device_unavailable", message: "A VM with a device keeps all its memory locked, and this service may lock only ${locked_memory() / 1_048_576} MiB. An administrator must raise the memlock limit. The README says how." } }
+}
+
+pub fn check_vm(app: App, input: CreateInput) needs { Sys } fails { Refused } {
+    if !input.vm { return }
+    if vm_lack(app.settings) is .Some(why) { fail Refused { status: 503, code: "vm_unavailable", message: "${app.me.name} cannot run VMs: $why." } }
+    if vm_image(app.settings, input.image) is .None { fail Refused { status: 400, code: "invalid_field", message: "There is no VM image of ${input.image}. scripts/vm.sh image ${input.image} makes one." } }
+    check_devices(input.devices, input.memory)?
+}
+
+fn knock(socket: str) -> std.os.Fd needs { std.os.Libc } fails { std.sys.IoError } { std.os.unix_connect(socket) catch { _ => fail io_fault(.NotFound, socket) } }
+
+pub fn is_awake(app: App, id: str) -> bool needs { Sys } {
+    match move (try knock("${vm_dir(app, id)}/api.sock")) {
+        .Ok(fd) => { std.sys.Net.close_quiet(move fd); true }
+        .Err(_) => false
+    }
+}
+
+fn vm_pids(dir: str) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        if !is_digits(e.name) { continue }
+        let line = std.text.from_utf8_lossy(std.sys.Fs.read("/proc/${e.name}/cmdline") ?? [])
+        if std.text.split(line, "\0").contains("$dir/api.sock") { out.push(e.name.clone()) }
+    }
+    out
+}
+
+fn kill_vm(dir: str) needs { Sys } {
+    let until = now_ms() + 5_000
+    while now_ms() < until {
+        let pids = vm_pids(dir)
+        if pids.is_empty() { break }
+        let args: Vec<str> = ["-9"]
+        args.append_cloned(pids)
+        let _ = try spawn(system_program("kill"), args, 5_000)
+        pause(20)
+    }
+    let _ = try std.sys.Fs.remove("$dir/api.sock")
+}
+
+fn tell_vm(dir: str, method: str, path: str, body: std.json.Value, ms: u64) needs { Sys } fails { Fault } {
+    let deadline = after_ms(ms)
+    let res = try {
+        let fd = knock("$dir/api.sock")?
+        let l = Link.open(move fd)?
+        let said = try converse_on(mut l, "localhost", method, path, [("content-type", "application/json")], body.encode(), deadline)
+        l.close()
+        said?
+    } catch { e => fail Fault { why: "firecracker: $method $path: $e" } }
+    if !res.ok() {
+        let doc: Option<std.json.Value> = try std.json.Value.parse_bytes(res.body)
+        fail Fault { why: "firecracker: ${field_str(doc ?? .Null, "fault_message") ?? res.text()}" }
+    }
+}
+
+fn last_words(dir: str) -> str needs { Sys } {
+    for name in ["vm.log", "net.log"] {
+        let lines = [l.trim().clone() for l in std.text.lines(std.sys.Fs.read_text("$dir/$name") ?? "") if !l.trim().is_empty()]
+        for i in 0..lines.len() { if lines[lines.len() - 1 - i].contains("rror") { return clip_chars(lines[lines.len() - 1 - i], 500) } }
+        if !lines.is_empty() { return clip_chars(lines[lines.len() - 1], 500) }
+    }
+    "it said nothing"
+}
+
+fn must(bin: str, args: Vec<str>, ms: u64) needs { Sys } fails { Fault } {
+    let out = spawn(system_program(bin), args, ms)?
+    if out.failed() { fail Fault { why: "$bin: ${first_line(out.message())}" } }
+}
+
+fn make_dir(path: str, mode: u32) needs { Sys } fails { Fault } {
+    if (try std.sys.Fs.create_dir_mode(path, mode)) is .Err(e) { if !(e.kind is .Exists) { fail Fault { why: "$path: $e" } } }
+}
+
+fn put_file(path: str, text: str) needs { Sys } fails { Fault } {
+    write_private(path, text)
+    if !has_file(path) { fail Fault { why: "$path cannot be written" } }
+}
+
+fn furnish(app: App, r: Record) needs { Sys } fails { Fault } {
+    let dir = vm_dir(app, r.id)
+    if "$dir/api.sock".len() > 107 { fail Fault { why: "the path $dir is too long for a socket" } }
+    let .Some(image) = vm_image(app.settings, r.image) else { fail Fault { why: "there is no VM image of ${r.image}" } }
+    if (try std.sys.Fs.make_dir_all("${app.settings.root}/data")) is .Err(e) { fail Fault { why: "$e" } }
+    make_dir("${app.settings.root}/data/vm", 448)?
+    make_dir(dir, 448)?
+    if (try std.sys.Fs.symlink(image, "$dir/image.ext4")) is .Err(e) { fail Fault { why: "$dir/image.ext4: $e" } }
+    put_file("$dir/door", "${door_key(app, r.id)}\n")?
+    for d in ["seed", "seed/work", "seed/upper", "seed/upper/etc", "seed/upper/etc/sbox"] { make_dir("$dir/$d", 493)? }
+    put_file("$dir/seed/upper/etc/sbox/instance", "SBOX_NAME=${r.id}\nSBOX_TOKEN=${container_token(app, r.id)}\nSBOX_DOOR=${door_key(app, r.id)}\n")?
+    must("unshare", ["-r", system_program("mkfs.ext4"), "-q", "-F", "-m", "0", "-E", "root_owner=0:0", "-d", "$dir/seed", "$dir/disk.ext4", app.settings.choice("SBOX_VM_DISK", "vm", "disk") ?? "20G"], 60_000)?
+    let _ = try std.sys.Fs.remove_tree("$dir/seed")
+}
+
+fn drive(id: str, path: str, root: bool) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = [("drive_id", js(id)), ("path_on_host", js(path)), ("is_root_device", jb(root)), ("is_read_only", jb(root))]
+    if !root { out.push(("discard", jb(true))) }
+    jo(out)
+}
+
+fn vm_config(app: App, r: Record) -> std.json.Value {
+    let dir = vm_dir(app, r.id)
+    let out: Vec<(str, std.json.Value)> = [
+        ("boot-source", jo([("kernel_image_path", js("${vm_home(app.settings)}/vmlinux")), ("boot_args", js("console=ttyS0 reboot=k panic=1 quiet loglevel=4 init=/sbin/sbox-init"))])),
+        ("drives", ja([drive("image", "$dir/image.ext4", true), drive("disk", "$dir/disk.ext4", false)])),
+        ("machine-config", jo([("vcpu_count", jn(r.cpus)), ("mem_size_mib", jn(mebibytes(r.memory)))])),
+        ("network-interfaces", ja([jo([("iface_id", js("eth0")), ("guest_mac", js("06:00:00:00:00:02")), ("host_dev_name", js("tap0"))])])),
+        ("serial", jo([("serial_out_path", js("$dir/console.log")), ("rate_limiter", jo([("size", jn(65_536)), ("one_time_burst", jn(1_048_576)), ("refill_time", jn(60_000))]))])),
+        ("entropy", jo([])),
+    ]
+    if !r.devices.is_empty() { out.push(("device-passthrough", ja([jo([("id", js("device$i")), ("sbdf", js(r.devices[i]))]) for i in 0..r.devices.len()]))) }
+    jo(out)
+}
+
+fn hatch(app: App, r: Record, fresh: bool) needs { Sys } fails { Fault } {
+    let dir = vm_dir(app, r.id)
+    if !has_file("$dir/disk.ext4") { fail Fault { why: "the disk of this VM is gone" } }
+    if !has_file("$dir/image.ext4") { fail Fault { why: "the image of this VM is gone: ${link_name("$dir/image.ext4")}" } }
+    kill_vm(dir)
+    put_file("$dir/net.sh", NET)?
+    put_file("$dir/console.log", "\n")?
+    let args: Vec<str> = [
+        "-c", HATCH, "sh", "$dir/vm.log", system_program("setsid"), "-f", system_program("pasta"), "-f", "-q", "-4", "--log-file", "$dir/net.log", "--ns-ifname", "up0", "--ns-mac-addr", "06:00:00:00:00:02", "-a", "10.0.2.15", "-n", "24", "-g", "10.0.2.2",
+        "--no-map-gw", "--no-splice", "--dns-forward", "10.0.2.3", "-T", "none", "-U", "none", "-t", "127.0.0.1/${r.exec_port}:$GUEST_EXEC", "-t", "127.0.0.1/${r.door_port}:$GUEST_DOOR",
+    ]
+    if r.kind.has_desktop() { args.append_cloned(["-t", "127.0.0.1/${r.mcp_port}:$GUEST_MCP", "-u", "127.0.0.1/${r.quic_port}:$GUEST_QUIC"]) }
+    args.append_cloned(["--", "sh", "$dir/net.sh", "${vm_home(app.settings)}/firecracker", "--enable-pci", "--id", r.id.clone(), "--api-sock", "$dir/api.sock"])
+    if fresh {
+        put_file("$dir/vm.json", vm_config(app, r).encode())?
+        args.append_cloned(["--config-file", "$dir/vm.json"])
+    }
+    must("sh", args, 10_000)?
+    let from = now_ms()
+    while !is_awake(app, r.id) {
+        let took = now_ms() - from
+        if took > HATCH_MS || (took > 300 && vm_pids(dir).is_empty()) {
+            let why = last_words(dir)
+            kill_vm(dir)
+            fail Fault { why: "the VM did not start: $why" }
+        }
+        pause(20)
+    }
+}
+
+pub fn halt_vm(app: App, id: str) needs { Sys } {
+    let dir = vm_dir(app, id)
+    if is_awake(app, id) && (try tell_vm(dir, "PUT", "/actions", jo([("action_type", js("SendCtrlAltDel"))]), 2_000)) is .Ok(_) {
+        let until = now_ms() + HALT_MS
+        while now_ms() < until && is_awake(app, id) { pause(50) }
+    }
+    kill_vm(dir)
+}
+
+fn erase_vm(app: App, id: str) needs { Sys } fails { Fault } {
+    let dir = vm_dir(app, id)
+    kill_vm(dir)
+    if !has_file(dir) { return }
+    std.sys.Fs.remove_tree(dir) catch { e => fail Fault { why: "$dir: $e" } }
+}
+
+fn shell_word(s: str) -> str { "'${std.text.replace(s, "'", "'\\''")}'" }
+
+fn call_vm(app: App, id: str, argv: Vec<str>, tail: str, input: bool) -> std.sys.Command fails { Fault } {
+    let .Some(r) = record_of(app, id) else { fail Fault { why: "No such sandbox: $id" } }
+    let order = "${std.text.join([shell_word(a) for a in argv], " ")}$tail"
+    let cmd = std.sys.command("/proc/self/exe")
+    for a in ["--call", "${r.door_port}", "${vm_dir(app, id)}/door", std.enc.base64_str(order, .Standard), if input { "input" } else { "" }] { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+pub fn guest_exec(app: App, id: str, argv: Vec<str>, input: bool) -> std.sys.Command fails { Fault } {
+    if is_vm(app, id) { return call_vm(app, id, argv, "", input)? }
+    let .Some(rt) = app.runtime else { fail Fault { why: no_runtime(app.settings) } }
+    let cmd = std.sys.command(rt.bin)
+    std.sys.arg(mut cmd, "exec")
+    if input { std.sys.arg(mut cmd, "-i") }
+    std.sys.arg(mut cmd, id)
+    for a in argv { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+fn run_in_vm(app: App, id: str, argv: Vec<str>, ms: u64) -> CliOut needs { Sys } fails { Fault } {
+    let cmd = call_vm(app, id, argv, " 2>&1 </dev/null; r=$?; echo; echo \"ended $$r\"", false)?
+    std.sys.timeout(mut cmd, ms * 1_000_000)
+    let late = CliOut { stderr: "exec timed out after ${ms}ms (guest process likely hung)", code: 124 }
+    let out = std.sys.run_bytes(cmd, 0) catch { e => { if e.kind is .TimedOut { return late }; fail Fault { why: "exec in $id: $e" } } }
+    if out.timed_out { return late }
+    let text = std.text.from_utf8_lossy(out.stdout).trim()
+    let at = std.text.rfind(text, "ended ") ?? text.len()
+    if at == text.len() { return CliOut { stderr: "the VM closed the line", code: 125 } }
+    let code: Option<u64> = try std.text.parse_u64(text[at + 6..])
+    CliOut { stderr: text[0..at].trim(), code: (code ?? 1).to_i64() }
+}
+
+fn await_door(app: App, id: str) needs { Sys } {
+    let until = now_ms() + DOOR_MS
+    while now_ms() < until && !is_aborted(app, id) && !has_died(app, id) {
+        if (try run_in_vm(app, id, ["true"], 3_000)) is .Ok(out) { if !out.failed() { return } }
+        pause(200)
+    }
+}
+
+pub fn is_vm(app: App, id: str) -> bool { match record_of(app, id) { .Some(r) => r.vm, .None => false } }
+
+fn has_died(app: App, id: str) -> bool needs { Sys } { is_vm(app, id) && !is_awake(app, id) }
+
+pub fn vm_rows(app: App, stopped_too: bool) -> Vec<Row> needs { Sys } {
+    let all = app.store.with { st => [r.clone() for r in st.records.values_view() if r.vm] }
+    let out: Vec<Row> = []
+    for r in all {
+        let on = is_awake(app, r.id)
+        if !on && !stopped_too { continue }
+        out.push(Row { id: r.id.clone(), image: r.image.clone(), state: if on { "running" } else { "stopped" }, ip: "-", ports: .Some("$GUEST_MCP:${r.mcp_port}:1,$GUEST_EXEC:${r.exec_port}:1"), vm: true })
+    }
+    out
+}
+
+pub fn inspect_vm(app: App, r: Record) -> std.json.Value needs { Sys } {
+    let ports: Vec<(u64, u16, str)> = [(GUEST_EXEC, r.exec_port, "tcp")]
+    if r.kind.has_desktop() { ports.push((GUEST_MCP, r.mcp_port, "tcp")); ports.push((GUEST_QUIC, r.quic_port, "udp")) }
+    ja([jo([
+        ("configuration", jo([("id", js(r.id)), ("image", jo([("reference", js(r.image))])), ("publishedPorts", ja([jo([("containerPort", jn(p.0)), ("hostPort", jn(p.1.to_u64())), ("proto", js(p.2))]) for p in ports]))])),
+        ("status", jo([("state", js(if is_awake(app, r.id) { "running" } else { "stopped" }))])),
+    ])])
+}
+
+fn set_clock(app: App, id: str) needs { Sys } {
+    for _ in 0..5 {
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        if (try run_in_vm(app, id, ["/bin/busybox", "date", "-s", "@$now"], 3_000)) is .Ok(out) { if !out.failed() { return } }
+        pause(200)
+    }
+    std.sys.Stdio.eprintln("[vm] could not set the clock of $id")
+}
+
+fn disk_use(dir: str) -> u64 needs { Sys } {
+    let out = spawn(system_program("du"), ["-sB1", dir.clone()], 60_000) catch { _ => return 0 }
+    let n: Option<u64> = try std.text.parse_u64(std.text.split_whitespace(out.stdout).get_cloned(0) ?? "0")
+    n ?? 0
+}
+
+fn settle_file(path: str) needs { Sys } fails { Fault } {
+    let done = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        let synced = try std.sys.Fs.sync(fd, .Stable)
+        std.sys.Fs.close_quiet(move fd)
+        synced?
+    }
+    if done is .Err(e) { fail Fault { why: "$path: $e" } }
+}
+
+fn freeze(app: App, r: Record, name: str) -> Snap needs { Sys } fails { Fault } {
+    let dir = vm_dir(app, r.id)
+    let sid = random_hex(4)
+    let to = "$dir/snapshots/$sid"
+    make_dir("$dir/snapshots", 448)?
+    make_dir(to, 448)?
+    let made = try {
+        let got = try {
+            tell_vm(dir, "PATCH", "/vm", jo([("state", js("Paused"))]), 30_000)?
+            tell_vm(dir, "PUT", "/snapshot/create", jo([("snapshot_type", js("Full")), ("snapshot_path", js("$to/state")), ("mem_file_path", js("$to/memory")), ("sync_snapshot_files", jb(false))]), COPY_MS)?
+            must("cp", ["--sparse=always", "--reflink=auto", "$dir/disk.ext4", "$to/disk.ext4"], COPY_MS)?
+        }
+        let resumed = try tell_vm(dir, "PATCH", "/vm", jo([("state", js("Resumed"))]), 30_000)
+        got?
+        resumed?
+        must("fallocate", ["-d", "$to/memory"], COPY_MS)?
+        for f in ["memory", "disk.ext4", "state"] { settle_file("$to/$f")? }
+    }
+    if made is .Err(e) { let _ = try std.sys.Fs.remove_tree(to); fail e }
+    Snap { id: sid, name: name.clone(), cpus: r.cpus, memory: r.memory.clone(), size: disk_use(to), created_at: now_iso() }
+}
+
+fn thaw(app: App, r: Record, sid: str) needs { Sys } fails { Fault } {
+    let dir = vm_dir(app, r.id)
+    let from = "$dir/snapshots/$sid"
+    for f in ["state", "memory", "disk.ext4"] { if !has_file("$from/$f") { fail Fault { why: "the file $f of the snapshot is gone" } } }
+    must("cp", ["--sparse=always", "--reflink=auto", "$from/disk.ext4", "$dir/disk.new"], COPY_MS)?
+    kill_vm(dir)
+    std.sys.Fs.rename("$dir/disk.new", "$dir/disk.ext4") catch { e => fail Fault { why: "$dir/disk.ext4: $e" } }
+    hatch(app, r, false)?
+    let loaded = try tell_vm(dir, "PUT", "/snapshot/load", jo([
+        ("snapshot_path", js("$from/state")), ("mem_backend", jo([("backend_type", js("File")), ("backend_path", js("$from/memory"))])), ("resume_vm", jb(true)), ("clock_realtime", jb(true)),
+    ]), 60_000)
+    if loaded is .Err(e) { kill_vm(dir); fail e }
+}

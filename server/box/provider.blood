@@ -6,9 +6,10 @@ const BEAT_MS: u64 = 5_000
 const HUSH_MS: u64 = 30_000
 const DIAL_MS: u64 = 10_000
 
-const FAR_FUNS: [str; 17] = [
+const FAR_FUNS: [str; 23] = [
     "box.container_create", "box.container", "box.container_delete", "box.viewer", "box.picture", "box.open", "box.thumb", "box.snapshot",
     "box.sandbox_create", "box.sandbox", "box.sandbox_delete", "box.gui_tools", "box.gui_tool", "box.gui_rpc", "box.exec_tools", "box.exec_bash", "box.exec_rpc",
+    "box.sandbox_start", "box.sandbox_stop", "box.snaps", "box.snap_take", "box.snap_drop", "box.rollback",
 ]
 
 pub struct Tie { session: str = "" }
@@ -55,7 +56,7 @@ fn random_seed() -> [u8; 32] needs { std.sys.Random } fails { Fault } {
 fn hello_text(app: App, role: str, session: str) -> str needs { std.sys.Fs } {
     jo([
         ("role", js(role)), ("session", js(session)), ("id", js(app.me.id)), ("name", js(app.me.name)), ("cpus", jn(app.me.cpus)), ("memory", jn(app.me.memory)), ("free", jn(free_memory())),
-        ("runtime", js(runtime_name(app))), ("binds", jb(!shared_folders(app.settings).is_empty())),
+        ("runtime", js(runtime_name(app))), ("binds", jb(!shared_folders(app.settings).is_empty())), ("vms", jb(runs_vms(app))),
     ]).encode()
 }
 
@@ -141,7 +142,7 @@ pub fn keep_control(app: App, h: HubAddress) needs { Sys, sbox.Data } {
 fn report(app: App) -> std.json.Value needs { Sys, sbox.Data } {
     let records = list_records(app)
     let views = container_views(app) catch { _ => [] }
-    jo([("sandboxes", ja([list_item(app, r) for r in records])), ("containers", ja(views.clone())), ("running", jn(live_here(app))), ("free", jn(free_memory()))])
+    jo([("sandboxes", ja([list_item(app, r) for r in records])), ("containers", ja(views.clone())), ("running", jn(live_here(app))), ("free", jn(free_memory())), ("vms", jb(runs_vms(app)))])
 }
 
 fn report_to(app: App, mut p: std.sys.Poller, mut e: End) needs { Sys, sbox.Data } {

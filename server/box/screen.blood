@@ -42,11 +42,9 @@ fn Screens.at(s: Screens, key: str) -> Option<u64> {
 }
 
 fn guest_command(app: App, id: str, script: str, args: Vec<str>) -> std.sys.Command fails { Fault } {
-    let .Some(rt) = app.runtime else { fail Fault { why: NO_RUNTIME.clone() } }
-    let cmd = std.sys.command(rt.bin)
-    for a in ["exec", "-i", id.clone(), "desktop-env", "bash", "-c", script.clone(), "screen"] { std.sys.arg(mut cmd, a) }
-    for a in args { std.sys.arg(mut cmd, a) }
-    cmd
+    let argv: Vec<str> = ["desktop-env", "bash", "-c", script.clone(), "screen"]
+    argv.append_cloned(args)
+    guest_exec(app, id, argv, true)?
 }
 
 fn require_desktop(app: App, id: str) needs { Sys } fails { Fault } {

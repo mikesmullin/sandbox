@@ -7,6 +7,11 @@ state:
   gone: {}
   ran: {}
   pool: {}
+  power: {}
+  taken: {}
+  back: {}
+  dropped: {}
+  went: ""
   going: []
   making: false
   tab: All
@@ -21,8 +26,12 @@ derive:
   more: "one.data.id == sel ? one.data : box"
   desk: "box.kind == 'headed'"
   machines: "map(filter(pool.data.providers ?? [], p => p.online), p => p.name)"
+  vms: "len(filter(pool.data.providers ?? [], p => p.online && p.vms)) > 0"
+  isvm: "box.type == 'vm'"
+  off: "contains(['stopped', 'error'], box.state)"
+  trouble: "went == 'take' ? taken : went == 'back' ? back : dropped"
   problems: "made.ok == false ? (made.data.error.details.errors ?? [made.data.error.message ?? 'The server does not answer.']) : []"
-  facts: "flat([[{name: 'Image', value: more.image}, {name: 'Runs on', value: len(pool.data.providers ?? []) > 1 || !more.provider.local ? more.provider.name : ''}, {name: 'Limits', value: more.memory ? (more.cpus ? plural(more.cpus, 'CPU') : 'all CPUs') + ', ' + more.memory : ''}, {name: 'Desktop tools', value: more.mcpUrl}, {name: 'Shell tools', value: more.execUrl}, {name: 'For', value: more.backref.label}, {name: 'Error', value: more.error.message}], map(more.repos ?? [], r => {name: 'Repository', value: r.url + (r.ref ? ' at ' + r.ref : '') + (r.error ? ': ' + r.error : r.path ? ' → ' + r.path : '')}), map(more.volumes ?? [], v => {name: 'Mount', value: (v.path ?? v.name) + ' → ' + v.mount + ', ' + v.mode})])"
+  facts: "flat([[{name: 'Image', value: more.image}, {name: 'Runs on', value: len(pool.data.providers ?? []) > 1 || !more.provider.local ? more.provider.name : ''}, {name: 'Type', value: isvm ? 'VM with a kernel of its own' : 'Container'}, {name: 'Devices', value: join(more.devices ?? [], ', ')}, {name: 'Limits', value: more.memory ? (more.cpus ? plural(more.cpus, 'CPU') : 'all CPUs') + ', ' + more.memory : ''}, {name: 'Desktop tools', value: more.mcpUrl}, {name: 'Shell tools', value: more.execUrl}, {name: 'For', value: more.backref.label}, {name: 'Error', value: more.error.message}], map(more.repos ?? [], r => {name: 'Repository', value: r.url + (r.ref ? ' at ' + r.ref : '') + (r.error ? ': ' + r.error : r.path ? ' → ' + r.path : '')}), map(more.volumes ?? [], v => {name: 'Mount', value: (v.path ?? v.name) + ' → ' + v.mount + ', ' + v.mode})])"
 on:
   load: |
     title 'Sandboxes'
@@ -33,6 +42,8 @@ on:
   list_done: after 10000 again
   route: |
     when ($route.query.box ?? '') != sel: set lines = []
+    when ($route.query.box ?? '') != sel: set power = {}
+    when ($route.query.box ?? '') != sel: set went = ''
     set sel = $route.query.box ?? ''
     when $route.query.box: call sandboxes_sandbox {id: $route.query.box} -> one
   live: |
@@ -58,6 +69,23 @@ on:
     set asked = event.command
     call driver_exec_bash {id: sel, arguments: {command: event.command}} -> ran
   ran_done: "set lines = lines + [{command: asked, text: ran.ok ? join(map(ran.data.result.content ?? [], c => c.text ?? ''), '\n') : ran.data.error.message ?? 'The server does not answer.', ok: ran.ok && !ran.data.result.isError}]"
+  start: call sandboxes_start put(event, 'id', sel) -> power
+  stop: "call sandboxes_stop {id: sel} -> power"
+  power_done: |
+    call sandboxes_sandbox {id: sel} -> one
+    call sandboxes_list -> list
+  take: |
+    set went = 'take'
+    call sandboxes_snapshot {id: sel, name: event.name} -> taken
+  taken_done: "call sandboxes_sandbox {id: sel} -> one"
+  back: |
+    set went = 'back'
+    call sandboxes_rollback {id: sel, snapshot: event.id} -> back
+  back_done: "call sandboxes_sandbox {id: sel} -> one"
+  forget: |
+    set went = 'drop'
+    call sandboxes_snapshot_delete {id: sel, snapshot: event.id} -> dropped
+  dropped_done: "call sandboxes_sandbox {id: sel} -> one"
   copy: copy event.text
   token: copy one.data.token
   key: "when event.key == 'Escape' && sel: go '/'"
@@ -75,6 +103,9 @@ template: |
         <aside class="side">
           <FactList items={facts} @copy="copy"/>
           <div class="acts"><button type="button" class="quiet" disabled={!one.data.token} title="Copy the token of its tools" @click="token"><i class="ph ph-key"/>Copy token</button><a :if="desk && box.state == 'ready'" class="quiet" target="_blank" href="/api/containers/{sel}/viewer" data-mint=""><i class="ph ph-video-camera"/>Video viewer</a></div>
+          <PowerBox :if="box.state != 'offline'" :key="'power ' + sel + box.state + (more.cpus ?? '') + (more.memory ?? '')" vm={isvm} stopped={off} cpus={more.cpus ?? 4} memory={more.memory ?? '2048M'} busy={power.loading ?? false} problem={power.ok == false ? join(power.data.error.details.errors ?? [power.data.error.message ?? 'The server does not answer.'], ' ') : ''} @start="start" @stop="stop"/>
+          <h5 :if="isvm">Snapshots</h5>
+          <SnapshotList :if="isvm" :key="'snaps ' + sel" items={more.snapshots ?? []} now={$now} busy={(taken.loading ?? false) || (back.loading ?? false) || (dropped.loading ?? false)} off={len(more.devices ?? []) ? 'A VM with a device cannot have snapshots.' : box.state == 'ready' ? '' : 'A snapshot needs a running VM.'} problem={went && trouble.ok == false ? trouble.data.error.message ?? 'The server does not answer.' : ''} @take="take" @back="back" @drop="forget"/>
           <h5>History</h5>
           <StateTrail items={more.transitions ?? []} now={$now}/>
           <div :if="desk && box.state == 'ready'" class="mini"><h5>Shell</h5><ShellBox :key="'mini ' + sel" lines={lines} busy={ran.loading ?? false} @run="run"/></div>
@@ -83,10 +114,10 @@ template: |
     </section>
     <section :else class="all">
       <header class="head"><TabBar tabs={['All', 'Running', 'Stopped']} value={tab} @pick="tab"/><span class="gap"/><button type="button" class="main" @click="new"><i class="ph ph-{making ? 'x' : 'plus'}"/>{making ? 'Close' : 'New sandbox'}</button></header>
-      <div :if="making" class="form"><SandboxForm busy={made.loading ?? false} problems={problems} providers={machines} @create="create" @close="new"/></div>
+      <div :if="making" class="form"><SandboxForm busy={made.loading ?? false} problems={problems} providers={machines} vms={vms} @create="create" @close="new"/></div>
       <p :if="gone.ok == false" class="bad">{gone.data.error.message ?? 'The server does not answer.'}</p>
       <p :if="list.ok == false" class="bad">{list.data.error.message ?? 'The server does not answer. The page looks again by itself.'}</p>
-      <EmptyNote :if="list.ok && !len(shown)" title={len(rows) ? 'None of them' : 'No sandbox yet'} text={len(rows) ? '' : 'A new one is an isolated container with a shell, and with a desktop when you want one.'}/>
+      <EmptyNote :if="list.ok && !len(shown)" title={len(rows) ? 'None of them' : 'No sandbox yet'} text={len(rows) ? '' : 'A new one is an isolated container or VM with a shell, and with a desktop when you want one.'}/>
       <div class="wall"><SandboxTile :for="b in shown" :key="b.id" box={b} now={$now} busy={contains(going, b.id)} @drop="drop"/></div>
     </section>
   </div>

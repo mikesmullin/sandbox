@@ -6,10 +6,14 @@ props:
   busy: {type: bool, doc: The server has not answered yet.}
   problems: {type: list, default: [], doc: What the server refused.}
   providers: {type: list, default: [], doc: "The names of the machines that are online. With one there is nothing to choose."}
+  vms: {type: bool, doc: One of the machines can run VMs.}
+  machine: {type: str, default: container, options: [container, vm], doc: What is chosen at first.}
 emits:
   create: "The body of the request."
   close: Nobody wants one any more.
 state:
+  type: "=machine"
+  device: ""
   image: ""
   repo: ""
   ref: ""
@@ -20,13 +24,18 @@ state:
   memory: 2048M
   where: ""
 derive:
+  vm: "type == 'vm'"
   desk: "image == ''"
-  volumes: "folder ? [{type: 'bind', path: folder, mount: target || folder, mode: write ? 'rw' : 'ro'}] : []"
+  volumes: "folder && !vm ? [{type: 'bind', path: folder, mount: target || folder, mode: write ? 'rw' : 'ro'}] : []"
   repos: "repo ? [ref ? {url: repo, ref: ref} : {url: repo}] : []"
   plain: "{repos: repos, volumes: volumes, resources: {cpus: cpus, memory: memory}}"
-  placed: "where ? put(plain, 'provider', where) : plain"
+  typed: "vm ? put(put(plain, 'type', 'vm'), 'devices', device ? [device] : []) : plain"
+  placed: "where ? put(typed, 'provider', where) : typed"
   body: "image ? put(placed, 'image', image) : placed"
 on:
+  container: set type = 'container'
+  machine: set type = 'vm'
+  device: set device = event.value
   desktop: set image = ''
   shell: "set image = 'sbox-headless:latest'"
   image: set image = event.value
@@ -44,18 +53,23 @@ on:
 template: |
   <div class="sf" @keydown="key">
     <div class="sf-kinds">
-      <button type="button" class="sf-kind {desk ? 'on' : ''}" aria-pressed="{desk ? 'true' : 'false'}" @click="desktop"><i class="ph ph-desktop"/><span><b>Desktop</b><small>A screen to look at and to use. About 30 seconds.</small></span></button>
-      <button type="button" class="sf-kind {desk ? '' : 'on'}" aria-pressed="{desk ? 'false' : 'true'}" @click="shell"><i class="ph ph-terminal-window"/><span><b>Shell</b><small>Only commands. About a second.</small></span></button>
+      <button type="button" class="sf-kind {vm ? '' : 'on'}" aria-pressed="{vm ? 'false' : 'true'}" @click="container"><i class="ph ph-package"/><span><b>Container</b><small>Shares the kernel of its machine. It can use your folders.</small></span></button>
+      <button type="button" class="sf-kind {vm ? 'on' : ''}" aria-pressed="{vm ? 'true' : 'false'}" disabled={!vms} @click="machine"><i class="ph ph-cpu"/><span><b>VM</b><small>{vms ? 'Has a kernel of its own, and snapshots to go back to.' : 'No machine is ready for VMs. The README says how.'}</small></span></button>
+    </div>
+    <div class="sf-kinds">
+      <button type="button" class="sf-kind {desk ? 'on' : ''}" aria-pressed="{desk ? 'true' : 'false'}" @click="desktop"><i class="ph ph-desktop"/><span><b>Desktop</b><small>A screen to look at and to use.</small></span></button>
+      <button type="button" class="sf-kind {desk ? '' : 'on'}" aria-pressed="{desk ? 'false' : 'true'}" @click="shell"><i class="ph ph-terminal-window"/><span><b>Shell</b><small>Only commands.</small></span></button>
     </div>
     <div :if="len(providers) > 1" class="wide sf-where" role="group" aria-label="Where it runs"><span>Where it runs</span><button type="button" class="sf-chip {where == '' ? 'on' : ''}" aria-pressed="{where == '' ? 'true' : 'false'}" @click="where('')">The hub picks</button><button :for="p in providers" :key={p} type="button" class="sf-chip {where == p ? 'on' : ''}" aria-pressed="{where == p ? 'true' : 'false'}" @click="where(p)">{p}</button></div>
     <label class="wide">Image<input type="text" placeholder="the desktop image of the config" value={image} @input="image"/></label>
     <label>Repository<input type="text" placeholder="https://…" value={repo} @input="repo"/></label>
     <label>Branch or tag<input type="text" placeholder="the default one" value={ref} disabled={!repo} @input="ref"/></label>
-    <label>Folder of the machine that runs it<input type="text" placeholder="/absolute/path" value={folder} @input="folder"/></label>
-    <label>Where it is in the sandbox<input type="text" placeholder="the same path" value={target} disabled={!folder} @input="target"/></label>
-    <label>CPUs<input type="number" min="0" max="32" value={cpus} @input="cpus"/></label>
+    <label :if="!vm">Folder of the machine that runs it<input type="text" placeholder="/absolute/path" value={folder} @input="folder"/></label>
+    <label :if="!vm">Where it is in the sandbox<input type="text" placeholder="the same path" value={target} disabled={!folder} @input="target"/></label>
+    <label>CPUs<input type="number" min={vm ? 1 : 0} max="32" value={cpus} @input="cpus"/></label>
     <label>Memory<input type="text" value={memory} @input="memory"/></label>
-    <label class="wide is-check"><input type="checkbox" checked={write} disabled={!folder} @change="write"/>The sandbox may change the files in the folder</label>
+    <label :if="vm" class="wide">PCI device for the VM alone, such as a graphics card<input type="text" placeholder="none, or an address such as 0000:01:00.0" value={device} @input="device"/></label>
+    <label :if="!vm" class="wide is-check"><input type="checkbox" checked={write} disabled={!folder} @change="write"/>The sandbox may change the files in the folder</label>
     <ul :if="len(problems)" class="wide bad"><li :for="p in problems" :key={p}>{p}</li></ul>
     <div class="wide sf-end"><button type="button" class="quiet" @click="close">Cancel</button><button type="button" class="main" disabled={busy} @click="create">{busy ? 'Asking…' : 'Make it'}</button></div>
   </div>
@@ -64,6 +78,7 @@ css: |
   .wide, .sf-kinds { grid-column: 1 / -1; }
   .sf-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .sf-kind { display: flex; align-items: center; gap: 12px; padding: 11px 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); text-align: left; cursor: pointer; }
+  .sf-kind:disabled { opacity: .5; cursor: default; }
   .sf-kind .ph { font-size: 22px; color: var(--gray-dim); }
   .sf-kind span { display: flex; flex-direction: column; }
   .sf-kind b { font-size: 13px; }
@@ -87,6 +102,7 @@ css: |
   .main:disabled { opacity: .5; cursor: default; }
 states:
   - {name: New, props: {}}
-  - {name: Several machines, props: {providers: [hub, laptop, tower]}}
+  - {name: VM, props: {vms: true, machine: vm}}
+  - {name: Several machines, props: {vms: true, providers: [hub, laptop, tower]}}
   - {name: Asking, props: {busy: true}}
   - {name: Refused, props: {problems: ["resources.cpus must be 0 (unlimited) or an integer between 1 and 32"]}}

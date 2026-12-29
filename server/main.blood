@@ -152,7 +152,7 @@ priv fn serve_options(s: sbox.box.Settings) -> hyper.Serve needs { std.sys.Proce
     hyper.Serve { port: if given > 0 && given < 65_536 { given.to_u16() } else { 3000 }, public, workers: WORKERS, max_body: MAX_BODY }
 }
 
-priv fn serve(home: str, w: World, app: sbox.box.App, plane: sbox.box.Plane, options: hyper.Serve) needs { std.sys.Host, std.tasks.Tasks, Data, http.SseHub, hyper.Source } fails { std.sys.IoError, hyper.BadConfig } {
+priv fn serve(home: str, w: World, app: sbox.box.App, plane: sbox.box.Plane, options: hyper.Serve) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, Data, http.SseHub, hyper.Source } fails { std.sys.IoError, hyper.BadConfig } {
     provide {
         EngineLive(beside(home, UNITS)), Engine.App, hyper.static_files.Plugin(hyper.static_files.Config { root: beside(home, "web/public"), fallback: "index.html" }), Units(w, app), hyper.openapi.Serve(hyper.openapi.Options { docs_path: "" }),
     } {
@@ -197,7 +197,8 @@ priv fn lend(app: sbox.box.App, hub: sbox.box.HubAddress) needs { sbox.box.Sys, 
     }
 }
 
-pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, DbError } {
+pub fn main() needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, DbError } {
+    if sbox.box.is_call(std.os.args()) { std.sys.Process.exit(sbox.box.call(std.os.args())) }
     let .Some(role) = roles() else { std.sys.Process.exit(2); return }
     let settings = sbox.box.load_settings(role.0, role.1, is_project())
     let options = hyper.Serve {}

@@ -1,0 +1,10 @@
+#!/bin/busybox sh
+set -e
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t ext4 -o noatime,discard /dev/vdb /sbox/disk
+mount -t overlay -o lowerdir=/,upperdir=/sbox/disk/upper,workdir=/sbox/disk/work,xino=off overlay /sbox/root
+for d in dev proc sys; do mount --move /$d /sbox/root/$d; done
+cd /sbox/root
+pivot_root . sbox/old
+exec chroot . /bin/busybox init </dev/console >/dev/console 2>&1

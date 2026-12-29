@@ -18,18 +18,21 @@ routes:
     doc: Asks for a sandbox. The answer comes at once, and the state says when it is ready.
     status: 202
     in:
+      type: {type: str, doc: "container or vm. A vm is a Firecracker VM with a kernel of its own. Without one it is a container.", example: container}
       image: {type: str, doc: Any image reference. Without one it is the desktop image., example: "sbox-headless:latest"}
       repos: {type: any, doc: "A list of {url, ref}, at most 20."}
-      volumes: {type: any, doc: "A list of {type: volume, name, mount, mode} or {type: bind, path, mount, mode}, at most 16."}
+      volumes: {type: any, doc: "A list of {type: volume, name, mount, mode} or {type: bind, path, mount, mode}, at most 16. Only for a container."}
       resources: {type: any, doc: "{cpus, memory}, such as {\"cpus\": 4, \"memory\": \"2048M\"}."}
       backref: {type: any, doc: "{system, kind, id, label, url} of what asks for it."}
       network: {type: bool, doc: Only true works today.}
-      devices: {type: any, doc: A list of devices of this machine.}
+      devices: {type: any, doc: "A list of devices of the machine. For a vm they are PCI addresses, such as 0000:01:00.0, bound to vfio-pci."}
     run: box.sandbox_create
     errors:
       invalid_json: {status: 400, message: The body is no JSON.}
       unknown_field: {status: 400, message: The body has a field that does not exist., fix: "`details.fields` names them."}
       invalid_field: {status: 400, message: A field is wrong., fix: "`details.errors` names every one."}
+      device_unavailable: {status: 409, message: The device cannot go to a VM now., fix: The message says what is missing.}
+      vm_unavailable: {status: 503, message: No provider can run VMs., fix: "The message says what is missing. scripts/vm.sh makes the files."}
     out: any
   sandbox:
     get: /sandboxes/{id}
@@ -50,3 +53,77 @@ routes:
       not_found: {status: 404, message: There is no such sandbox.}
       upstream_error: {status: 502, message: What podman said.}
     out: {id: str, state: str, volumes: any}
+  start:
+    post: /sandboxes/{id}/start
+    doc: Starts a stopped sandbox again, with the files it had. The answer comes at once, and the state says when it is ready.
+    status: 202
+    in:
+      id: {type: str}
+      resources: {type: any, doc: "{cpus, memory} from now on. Only for a vm."}
+    run: box.sandbox_start
+    errors:
+      invalid_field: {status: 400, message: A field is wrong.}
+      not_found: {status: 404, message: There is no such sandbox.}
+      already_running: {status: 409, message: It is not stopped.}
+      sandbox_busy: {status: 409, message: Another change of this sandbox is not done yet.}
+    out: any
+  stop:
+    post: /sandboxes/{id}/stop
+    doc: Shuts a sandbox down and keeps its files. What was in its memory is gone.
+    in:
+      id: {type: str}
+    run: box.sandbox_stop
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      sandbox_busy: {status: 409, message: Another change of this sandbox is not done yet.}
+      upstream_error: {status: 502, message: What podman said.}
+    out: any
+  snapshots:
+    get: /sandboxes/{id}/snapshots
+    doc: "The snapshots of a vm, the oldest first."
+    in:
+      id: {type: str}
+    run: box.snaps
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+    out: {snapshots: any}
+  snapshot:
+    post: /sandboxes/{id}/snapshots
+    doc: "Saves the memory, the disk and the running programs of a vm. It stands still for about a second meanwhile."
+    status: 201
+    in:
+      id: {type: str}
+      name: {type: str, doc: What to call it., example: before the upgrade}
+    run: box.snap_take
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      not_applicable: {status: 409, message: "It is a container, or it has a device of the machine."}
+      sandbox_not_ready: {status: 409, message: It does not run.}
+      sandbox_busy: {status: 409, message: Another change of this sandbox is not done yet.}
+      snapshot_failed: {status: 502, message: What Firecracker said.}
+    out: {id: str, name: str, cpus: int, memory: str, size: int, createdAt: str}
+  rollback:
+    post: /sandboxes/{id}/snapshots/{snapshot}/rollback
+    doc: "Takes a vm back to a snapshot, with its memory, disk, running programs and resources. What happened since then is lost. A stopped vm runs again."
+    in:
+      id: {type: str}
+      snapshot: {type: str}
+    run: box.rollback
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      snapshot_not_found: {status: 404, message: The sandbox has no such snapshot.}
+      sandbox_busy: {status: 409, message: Another change of this sandbox is not done yet.}
+      rollback_failed: {status: 502, message: What Firecracker said.}
+    out: any
+  snapshot_delete:
+    delete: /sandboxes/{id}/snapshots/{snapshot}
+    doc: Removes a snapshot and its files. The vm goes on.
+    in:
+      id: {type: str}
+      snapshot: {type: str}
+    run: box.snap_drop
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      snapshot_not_found: {status: 404, message: The sandbox has no such snapshot.}
+      sandbox_busy: {status: 409, message: Another change of this sandbox is not done yet.}
+    out: {id: str, deleted: bool}

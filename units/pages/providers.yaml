@@ -25,7 +25,7 @@ template: |
       <div class="wall"><ProviderCard :for="p in rows" :key="p.id" machine={p} now={$now} @forget="forget"/></div>
       <section class="how">
         <h2>Add a machine</h2>
-        <p>It needs the sbox binary, podman or docker, and the sandbox images. It calls this hub, so it can be behind a router. Put these lines in <code>~/.config/sbox/config.yaml</code> there, and start <code>sbox --provider</code>:</p>
+        <p>It needs the sbox binary, podman or docker, and the sandbox images. For VMs it also needs what scripts/vm.sh makes. It calls this hub, so it can be behind a router. Put these lines in <code>~/.config/sbox/config.yaml</code> there, and start <code>sbox --provider</code>:</p>
         <pre>{'hub: address-of-this-hub\nhub_key: what is in .sbox-provider-key on the hub'}</pre>
         <p>Whoever has the key can join the pool and gets the work of its users, so keep it like a password.</p>
       </section>

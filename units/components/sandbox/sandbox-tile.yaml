@@ -16,7 +16,7 @@ derive:
   shows: "desk && box.state != 'stopped' && box.state != 'error' && box.state != 'offline'"
   open: "box.state == 'ready' && desk && !busy"
   why: "busy ? 'It is being destroyed…' : box.state == 'error' ? (box.error.message ?? 'It did not start.') : box.state == 'offline' ? 'Its provider is offline.' : box.state == 'stopped' ? 'It is stopped.' : box.state == 'ready' ? 'A shell without a desktop' : 'It is starting…'"
-  notes: "filter([box.provider && !box.provider.local ? 'on ' + box.provider.name : '', len(box.repos) ? len(box.repos) + (len(box.repos) == 1 ? ' repository' : ' repositories') : '', len(box.volumes) ? plural(len(box.volumes), 'mount') : ''], n => n != '')"
+  notes: "filter([box.type == 'vm' ? 'VM' : '', box.provider && !box.provider.local ? 'on ' + box.provider.name : '', len(box.repos) ? len(box.repos) + (len(box.repos) == 1 ? ' repository' : ' repositories') : '', len(box.volumes) ? plural(len(box.volumes), 'mount') : ''], n => n != '')"
 on:
   bin: |
     when armed: emit drop {id: box.id}

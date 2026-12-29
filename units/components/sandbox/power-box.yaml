@@ -1,0 +1,50 @@
+component: power-box
+group: Sandboxes
+doc: Stops a sandbox and starts it again. A stopped VM can start with other CPUs and memory.
+width: 330px
+props:
+  vm: {type: bool, doc: It is a VM.}
+  stopped: {type: bool, doc: It does not run.}
+  cpus: {type: num, default: 4, doc: How many CPUs it had.}
+  memory: {type: str, default: 2048M, doc: How much memory it had.}
+  busy: {type: bool, doc: The server has not answered yet.}
+  problem: {type: str, default: "", doc: What the server refused.}
+  confirm: {type: bool, doc: The stop button is armed at first.}
+emits:
+  start: "The body of POST /api/orchestration/sandboxes/{id}/start."
+  stop: "From the second click."
+state:
+  armed: "=confirm"
+  n: "=cpus"
+  size: "=memory"
+on:
+  n: set n = num(event.value)
+  size: set size = event.value
+  start: "emit start vm ? {resources: {cpus: n, memory: size}} : {}"
+  stop: |
+    when armed: emit stop
+    set armed = !armed
+  calm: set armed = false
+template: |
+  <div class="pw">
+    <div :if="stopped" class="pw-row"><label :if="vm">CPUs<input type="number" min="1" max="32" value={n} @input="n"/></label><label :if="vm">Memory<input type="text" value={size} @input="size"/></label><button type="button" class="is-main" disabled={busy} @click="start"><i class="ph ph-play"/>{busy ? 'Starting…' : 'Start'}</button></div>
+    <button :else type="button" class="{armed ? 'is-armed' : ''}" disabled={busy} @click="stop" @focusout="calm"><i class="ph ph-stop"/>{busy ? 'Stopping…' : armed ? 'Its programs end. Stop?' : 'Stop'}</button>
+    <p :if="problem">{problem}</p>
+  </div>
+css: |
+  .pw { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; }
+  .pw-row { display: flex; align-items: flex-end; gap: 8px; }
+  .pw label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+  .pw input { width: 92px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); color: var(--text); font-size: 12.5px; }
+  .pw button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--text); font-size: 12.5px; cursor: pointer; }
+  .pw button:hover { background: var(--panel-2); }
+  .pw button:disabled { opacity: .5; cursor: default; }
+  .pw button.is-main { border: 0; background: var(--accent); color: #0b0b14; font-weight: 700; }
+  .pw button.is-armed { border-color: var(--pastel-red); color: var(--pastel-red); }
+  .pw p { margin: 0; color: var(--pastel-red); font-size: 12px; line-height: 1.45; }
+states:
+  - {name: Runs, props: {}}
+  - {name: Sure, props: {confirm: true}}
+  - {name: Stopping, props: {busy: true}}
+  - {name: Stopped container, props: {stopped: true}}
+  - {name: Stopped VM, props: {stopped: true, vm: true, problem: "resources.cpus must be an integer between 1 and 32 for a VM"}}

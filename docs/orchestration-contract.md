@@ -494,3 +494,36 @@ the machine. They are back when the provider registers again.
 | 503 | `provider_offline` | the provider of this sandbox is away |
 | 503 | `provider_busy` | all lines of the provider are in use |
 | 503 | `no_provider` | no provider is online |
+
+## Delta — VMs (2026-12-28)
+
+The routes, bodies and statuses above stay as they are. New:
+
+- **`type`** in a create body: `container` (default) or `vm`. Every sandbox and
+  container in an answer has it. `kind` still says `headed` or `headless`.
+- **`resources`** of a VM: `cpus` is a whole number from 1 to 32, `memory` is 256M
+  to 64G.
+- **`devices`** of a VM are PCI addresses, such as `0000:01:00.0`. `volumes` are
+  refused.
+- **The detail** has `devices` and `snapshots`. A provider has `vms`: whether it
+  can run them.
+
+| request | answer |
+|---|---|
+| `POST …/:id/start` with `{ resources? }` | `202`, the sandbox in `starting`. Poll as after a create. Only a VM takes `resources` |
+| `POST …/:id/stop` | `200`, the sandbox in `stopped`. The disk stays |
+| `GET …/:id/snapshots` | `200 { snapshots: [{ id, name, cpus, memory, size, createdAt }] }` |
+| `POST …/:id/snapshots` with `{ name? }` | `201`, the snapshot |
+| `POST …/:id/snapshots/:sid/rollback` | `200`, the sandbox in `ready` |
+| `DELETE …/:id/snapshots/:sid` | `200` |
+
+| HTTP | code | when |
+|---|---|---|
+| 404 | `snapshot_not_found` | the sandbox has no snapshot with this id |
+| 409 | `already_running` | a start of a sandbox that is not stopped |
+| 409 | `not_applicable` | snapshots of a container, or of a VM with a device |
+| 409 | `sandbox_busy` | another change of this sandbox is not done |
+| 409 | `sandbox_not_ready` | a snapshot of a VM that is not `ready` |
+| 502 | `snapshot_failed`, `rollback_failed` | Firecracker or the disk refused. The message says why |
+| 409 | `device_unavailable` | the device has another driver, is in use, or the service lacks a right |
+| 503 | `vm_unavailable` | this machine cannot run VMs. The message says what is missing |

@@ -222,20 +222,22 @@ pub fn dial(host: str, port: u16, deadline: u64) -> Link needs { std.sys.Net, st
 pub fn exchange(host: str, port: u16, method: str, path: str, headers: Vec<(str, str)>, body: [u8], timeout_ms: u64) -> ClientResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns } fails { std.sys.IoError } {
     let deadline = after_ms(timeout_ms)
     let l = dial(host, port, deadline)?
-    let got = try {
-        let out = std.bytes.Bytes.with_capacity(body.len() + 512)
-        out.push_str("$method $path HTTP/1.1\r\nhost: $host:$port\r\n")
-        for (k, v) in headers { out.push_str("$k: $v\r\n") }
-        out.push_str("content-length: ${body.len()}\r\nconnection: close\r\n\r\n")
-        out.push_bytes(body)
-        l.put(out, deadline)?
-        read_response(mut l, deadline)?
-    }
+    let got = try converse_on(mut l, "$host:$port", method, path, headers, body, deadline)
     l.close()
     match move got {
         .Ok(r) => r
         .Err(e) => if e.kind is .TimedOut { fail io_fault(.TimedOut, "$method http://$host:$port$path timed out") } else { fail e }
     }
+}
+
+pub fn converse_on(mut l: Link, host: str, method: str, path: str, headers: Vec<(str, str)>, body: [u8], deadline: u64) -> ClientResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(body.len() + 512)
+    out.push_str("$method $path HTTP/1.1\r\nhost: $host\r\n")
+    for (k, v) in headers { out.push_str("$k: $v\r\n") }
+    out.push_str("content-length: ${body.len()}\r\nconnection: close\r\n\r\n")
+    out.push_bytes(body)
+    l.put(out, deadline)?
+    read_response(mut l, deadline)?
 }
 
 fn read_response(mut l: Link, deadline: u64) -> ClientResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
@@ -252,6 +254,7 @@ fn read_response(mut l: Link, deadline: u64) -> ClientResponse needs { std.sys.N
     let code: Option<u64> = try std.text.parse_u64(std.text.split_whitespace(lines[0]).get_cloned(1) ?? "0")
     let headers = parse_headers(lines.view_of()[1..])
     let body: Vec<u8> = []
+    if code is .Some(204) || code is .Some(304) { return ClientResponse { status: code ?? 0, headers, body } }
     if std.text.lower(headers.get_cloned("transfer-encoding") ?? "").contains("chunked") {
         while true {
             let line = read_line(mut l, deadline)?

@@ -7,13 +7,18 @@ pub struct Runtime { engine: Engine, bin: str }
 
 pub struct CliOut { stdout: str = "", stderr: str = "", code: i64 = 0 }
 
-pub const NO_RUNTIME: str = "no container runtime on PATH (tried: container, podman, docker)"
+pub fn no_runtime(s: Settings) -> str {
+    match s.choice("SANDBOX_RUNTIME", "container", "runtime") {
+        .None => "no container runtime on PATH (tried: container, podman, docker)"
+        .Some(bin) => if bin == "nix" { "container.runtime is nix, and sbox has no engine for it yet. It knows podman, docker and container" } else { "container.runtime is $bin, which is not on the PATH" }
+    }
+}
 
 pub fn CliOut.failed(o: CliOut) -> bool { o.code != 0 }
 pub fn CliOut.message(o: CliOut) -> str { if o.stderr.is_empty() { o.stdout.clone() } else { o.stderr.clone() } }
 
 pub fn find_runtime(s: Settings) -> Option<Runtime> needs { std.sys.Fs } {
-    let names: Vec<str> = match s.var("SANDBOX_RUNTIME") { .Some(bin) => [bin], .None => ["container", "podman", "docker"] }
+    let names: Vec<str> = match s.choice("SANDBOX_RUNTIME", "container", "runtime") { .Some(bin) => if bin == "nix" { [] } else { [bin] }, .None => ["container", "podman", "docker"] }
     for bin in names {
         if on_path(s, bin) { return .Some(Runtime { engine: if bin == "container" { .Apple } else { .Oci }, bin: bin.clone() }) }
     }
@@ -36,7 +41,7 @@ fn is_program(path: str) -> bool needs { std.sys.Fs } {
 pub fn cli(app: App, argv: Vec<str>) -> CliOut needs { Sys } fails { Fault } { cli_within(app, argv, 0)? }
 
 pub fn cli_within(app: App, argv: Vec<str>, timeout_ms: u64) -> CliOut needs { Sys } fails { Fault } {
-    let .Some(rt) = app.runtime else { fail Fault { why: NO_RUNTIME.clone() } }
+    let .Some(rt) = app.runtime else { fail Fault { why: no_runtime(app.settings) } }
     if rt.engine == .Apple || argv.is_empty() { return spawn(rt.bin, argv, timeout_ms)? }
     match argv[0] {
         "ls" => oci_ls(rt.bin, argv)?

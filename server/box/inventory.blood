@@ -42,9 +42,11 @@ pub fn check_inventory(app: App) needs { Sys, sbox.Data } {
         let busy = app.store.with { st => st.in_flight.clone() }
         let all = app.store.with { st => st.records.values() }
         let rows = rows_or_none(app)
-        if rows is .Some(list) {
-            for r in all { if !busy.contains(r.id) && !is_in_flight(app, r.id) { let _ = reconcile(app, r, rows) } }
-            let views = views_of(app, [c.clone() for c in list if c.state == "running"])
+        for r in all { if !busy.contains(r.id) && !is_in_flight(app, r.id) { let _ = reconcile(app, r, rows) } }
+        if rows is .Some(_) || app.runtime is .None {
+            let shown = [c.clone() for c in rows ?? [] if c.state == "running"]
+            for c in vm_rows(app, false) { shown.push(c.clone()) }
+            let views = views_of(app, shown)
             let moved = app.shelf.with { s => {
                 let was = ja(s.views.clone()).encode()
                 s.views = views.clone()

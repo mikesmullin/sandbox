@@ -5,7 +5,7 @@ pub const GUEST_QUIC: u64 = 3212
 pub const GUEST_EXEC: u64 = 3213
 const KNOWN_GOOD_MS: u64 = 30_000
 
-pub struct Row { id: str, image: str, state: str, ip: str, ports: Option<str> }
+pub struct Row { id: str, image: str, state: str, ip: str, ports: Option<str>, vm: bool = false }
 
 pub fn token_secret(s: Settings) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.var("CUA_TOKEN_SECRET") is .Some(v) { return v }
@@ -24,6 +24,13 @@ pub fn container_token(app: App, id: str) -> str {
 }
 
 pub fn list_containers(app: App, stopped_too: bool) -> Vec<Row> needs { Sys } fails { Fault } {
+    let vms = vm_rows(app, stopped_too)
+    let rows = engine_rows(app, stopped_too) catch { e => { if vms.is_empty() { fail e }; [] } }
+    for r in vms { rows.push(r.clone()) }
+    rows
+}
+
+pub fn engine_rows(app: App, stopped_too: bool) -> Vec<Row> needs { Sys } fails { Fault } {
     let out = cli(app, if stopped_too { ["ls", "-a"] } else { ["ls"] })?
     if out.failed() { fail Fault { why: "container ls failed: ${out.message()}" } }
     let rows: Vec<Row> = []
@@ -36,6 +43,7 @@ pub fn list_containers(app: App, stopped_too: bool) -> Vec<Row> needs { Sys } fa
 }
 
 pub fn inspect_container(app: App, id: str) -> std.json.Value needs { Sys } fails { Fault } {
+    if record_of(app, id) is .Some(r) { if r.vm { return inspect_vm(app, r) } }
     let out = cli(app, ["inspect", id.clone()])?
     if out.failed() { fail Fault { why: "container inspect failed: ${out.message()}" } }
     std.json.Value.parse(out.stdout) catch { e => fail Fault { why: "inspect: unparsable output: ${e.format()}" } }
@@ -100,7 +108,7 @@ fn views_of(app: App, rows: Vec<Row>) -> Vec<std.json.Value> needs { Sys } {
             ("id", js(c.id)), ("shortId", js(c.id[from..].clone())), ("image", js(c.image)), ("state", js(c.state)), ("ip", js(c.ip)),
             ("mcpHost", if port is .Some(_) { js("127.0.0.1") } else { .Null }),
             ("mcpPort", match port { .Some(p) => jn(p.to_u64()), .None => .Null }),
-            ("ready", jb(ready)), ("kind", js(kind.name())), ("active", jb(active == c.id)),
+            ("ready", jb(ready)), ("type", js(if c.vm { "vm" } else { "container" })), ("kind", js(kind.name())), ("active", jb(active == c.id)),
         ]
         if backref_for(app, c.id) is .Some(b) { pairs.push(("backref", b)) }
         out.push(jo(pairs))

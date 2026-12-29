@@ -1,0 +1,44 @@
+namespace sbox.box
+
+const CALL_MS: u64 = 10_000
+
+fn carry(port: u16, key: str, order: str, input: bool) needs { Sys } fails { std.sys.IoError } {
+    let l = dial("127.0.0.1", port, after_ms(CALL_MS))?
+    let done = try {
+        let tx = std.bytes.Bytes.new()
+        tx.push_str("${key.trim()}\n$order\n")
+        l.put(tx, after_ms(CALL_MS))?
+        if input { std.sys.Poll.register(mut l.poller, 0, std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))? }
+        let events: Vec<std.sys.PollEvent> = []
+        while true {
+            match (try std.sys.Net.recv_upto(l.fd, mut l.rx, 65_536)) {
+                .Ok(n) => {
+                    if n == 0 { break }
+                    std.sys.Stdio.write_out(l.rx.view_range(0, l.rx.len()))?
+                    l.rx.clear()
+                    continue
+                }
+                .Err(e) => if !(e.kind is .WouldBlock) && !e.is_interrupted() { fail e }
+            }
+            events.clear()
+            std.sys.Poll.wait(mut l.poller, mut events, .None)?
+            if !events.any({ e => e.token.raw == 2 }) { continue }
+            let typed = std.bytes.Bytes.new()
+            if std.sys.Stdio.read_in_max(mut typed, 65_536)? == 0 { break }
+            l.put(typed, after_ms(CALL_MS))?
+        }
+    }
+    l.close()
+    done?
+}
+
+pub fn is_call(args: Vec<str>) -> bool { args.len() == 5 && args[0] == "--call" }
+
+pub fn call(args: Vec<str>) -> u8 needs { Sys } {
+    let port: Option<u64> = try std.text.parse_u64(args[1])
+    let key = std.sys.Fs.read_text(args[2]) ?? ""
+    match (try carry((port ?? 0).to_u16(), key, args[3], args[4] == "input")) {
+        .Ok(_) => 0
+        .Err(e) => { std.sys.Stdio.eprintln("sbox --call: $e"); 125 }
+    }
+}

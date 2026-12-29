@@ -1,0 +1,11 @@
+#!/bin/busybox sh
+. /etc/sbox/instance
+read -r key
+read -r order
+[ -n "$SBOX_DOOR" ] && [ "$key" = "$SBOX_DOOR" ] || exit 1
+unset SBOX_NAME SBOX_TOKEN SBOX_DOOR key
+set -a
+. /etc/sbox/env
+HOME=/root
+set +a
+exec /bin/busybox sh -c "$(echo "$order" | /bin/busybox base64 -d)"
