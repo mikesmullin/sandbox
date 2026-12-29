@@ -39,7 +39,7 @@ pub fn cli_within(app: App, argv: Vec<str>, timeout_ms: u64) -> CliOut needs { S
     let .Some(rt) = app.runtime else { fail Fault { why: NO_RUNTIME.clone() } }
     if rt.engine == .Apple || argv.is_empty() { return spawn(rt.bin, argv, timeout_ms)? }
     match argv[0] {
-        "ls" => oci_ls(rt.bin)?
+        "ls" => oci_ls(rt.bin, argv)?
         "inspect" => oci_inspect(rt.bin, argv)?
         "create" => spawn(rt.bin, translate_create(argv), timeout_ms)?
         _ => spawn(rt.bin, argv, timeout_ms)?
@@ -62,19 +62,30 @@ fn spawn(bin: str, args: Vec<str>, timeout_ms: u64) -> CliOut needs { std.sys.Pr
     }
 }
 
-fn oci_ls(bin: str) -> CliOut needs { std.sys.Process } fails { Fault } {
-    let out = spawn(bin, ["ps", "--format", "json"], 0)?
+fn oci_ls(bin: str, argv: Vec<str>) -> CliOut needs { std.sys.Process } fails { Fault } {
+    let args: Vec<str> = ["ps", "--format", "json"]
+    for a in argv[1..] { args.push(a.clone()) }
+    let out = spawn(bin, args, 0)?
     if out.failed() { return out }
     let parsed: Option<std.json.Value> = try std.json.Value.parse(if out.stdout.is_empty() { "[]" } else { out.stdout })
     let .Some(rows) = parsed else { return CliOut { stdout: out.stdout, stderr: "unparsable ps output", code: 1 } }
-    let lines: Vec<str> = ["ID  IMAGE  OS  ARCH  STATE  ADDR  CPUS  MEMORY  CREATED"]
+    let lines: Vec<str> = ["ID  IMAGE  OS  ARCH  STATE  ADDR  CPUS  MEMORY  CREATED  PORTS"]
     for i in 0..rows.len() {
         let .Some(row) = rows.at_view(i) else { continue }
         let name: Option<str> = match row.get_view("Names") { .Some(n) => match n.at_view(0) { .Some(x) => x.as_str(), .None => .None }, .None => .None }
         let id = name ?? (field_str(row, "Id") ?? "-")
-        lines.push("$id  ${plain_image(field_str(row, "Image"))}  linux  -  ${field_str(row, "State") ?? "-"}  -  -  -  -")
+        lines.push("$id  ${plain_image(field_str(row, "Image"))}  linux  -  ${field_str(row, "State") ?? "-"}  -  -  -  -  ${tcp_ports(row)}")
     }
     CliOut { stdout: std.text.join(lines, "\n"), stderr: out.stderr, code: 0 }
+}
+
+fn tcp_ports(row: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for p in elems(row, "Ports") {
+        if (field_str(p, "protocol") ?? "tcp") != "tcp" { continue }
+        out.push("${field_u64(p, "container_port") ?? 0}:${field_u64(p, "host_port") ?? 0}:${field_u64(p, "range") ?? 1}")
+    }
+    if out.is_empty() { "-" } else { std.text.join(out, ",") }
 }
 
 fn dig(v: std.json.Value, a: str, b: str) -> Option<view std.json.Value> from { v } {

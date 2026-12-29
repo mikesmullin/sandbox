@@ -10,6 +10,8 @@ pub struct App {
     known_good: Mutex<Map<str, u64>>
     pulses: Mutex<Pulses>
     store: Mutex<Store>
+    shelf: Mutex<Shelf>
+    checking: Mutex<u64>
     jobs: std.sync.Channel<str>
     screens: Mutex<Screens>
     feed_jobs: std.sync.Channel<FeedJob>
@@ -36,6 +38,8 @@ pub fn App.open(move settings: Settings, fresh: bool) -> App needs { Sys, sbox.D
         known_good: Mutex.new(Map.new())
         pulses: Mutex.new(Pulses {})
         store: Mutex.new(move store)
+        shelf: Mutex.new(load_shelf())
+        checking: Mutex.new(0)
         jobs: std.sync.Channel.new(0)
         screens: Mutex.new(Screens.new())
         feed_jobs: std.sync.Channel.new(0)
@@ -46,10 +50,12 @@ pub fn App.open(move settings: Settings, fresh: bool) -> App needs { Sys, sbox.D
 }
 
 pub fn App.close(move a: App) needs { std.sys.Net } {
-    let App { settings: _, runtime: _, token: _, secret: _, known_good, pulses, store, jobs, screens, feed_jobs, me: _, pool, tie } = move a
+    let App { settings: _, runtime: _, token: _, secret: _, known_good, pulses, store, shelf, checking, jobs, screens, feed_jobs, me: _, pool, tie } = move a
     let _ = Mutex.into_inner(move known_good)
     let _ = Mutex.into_inner(move pulses)
     let _ = Mutex.into_inner(move store)
+    let _ = Mutex.into_inner(move shelf)
+    let _ = Mutex.into_inner(move checking)
     std.sync.Channel.release(move jobs)
     Screens.close(Mutex.into_inner(move screens))
     std.sync.Channel.release(move feed_jobs)

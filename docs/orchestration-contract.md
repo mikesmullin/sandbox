@@ -366,8 +366,15 @@ fixes requests in a single round-trip.
   (externally deleted) — except `error` records, kept for diagnostics until
   DELETE. If `container ls` itself fails, last-known state is served and
   nothing is pruned.
-- `container ls` omits stopped containers, so stopped-vs-deleted is
-  distinguished via `container inspect`.
+- One `container ls -a` tells the state of every container. A container that
+  is not in it is looked up once with `container inspect` before its record is
+  pruned.
+- **The lists come from a cache.** `GET /api/orchestration/sandboxes` and
+  `GET /api/containers` answer from SQLite at once, and start a check in the
+  background. A create or a delete through the API is in the next list. A change
+  from outside, such as `podman stop`, is in the list about half a second after
+  somebody asked for it, or within 10 seconds when nobody did. The detail of one
+  sandbox is always checked first.
 
 ## AJCS integration note (batch 3.3)
 

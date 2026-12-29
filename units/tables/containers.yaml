@@ -1,0 +1,7 @@
+table: containers
+group: Sandboxes
+doc: "The running containers as podman showed them last. The list of the API comes from here, and a check in the background brings it up to date."
+columns:
+  id: {type: text, pk: true, doc: The name of the container.}
+  position: {type: int, not_null: true, doc: Its place in the list.}
+  doc: {type: json, not_null: true, doc: "It as in GET /api/containers."}

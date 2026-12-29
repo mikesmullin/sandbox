@@ -4,7 +4,7 @@ const JOBS: u64 = 16
 const FEEDS: u64 = 24
 const VIEWS: u64 = 48
 const GATES: u64 = 16
-pub const CREW: u64 = 153
+pub const CREW: u64 = 154
 pub const HANDS: u64 = 40
 
 pub struct Plane { local: Option<std.os.Fd>, lan: Option<std.os.Fd>, identity: Option<(Vec<u8>, Vec<u8>)>, gate: Option<std.os.Fd>, hub: Option<HubId> }
@@ -50,7 +50,7 @@ pub fn work(app: App, plane: Plane, i: u64) needs { Sys, sbox.Data } {
     if i < HANDS + VIEWS { if plane.local is .Some(fd) { view_worker(app, fd, .None) }; return }
     if i < HANDS + 2 * VIEWS { if plane.lan is .Some(fd) { view_worker(app, fd, plane.identity) }; return }
     if i < HANDS + 2 * VIEWS + GATES { if plane.gate is .Some(fd) { if plane.hub is .Some(h) { gate_worker(app, fd, h) } }; return }
-    keep_pool(app)
+    if i < HANDS + 2 * VIEWS + GATES + 1 { keep_pool(app) } else { keep_inventory(app) }
 }
 
 pub fn lend(app: App, i: u64) needs { Sys, sbox.Data } { if i < JOBS { run_jobs(app) } else { run_feeds(app) } }

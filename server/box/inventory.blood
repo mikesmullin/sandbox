@@ -1,0 +1,72 @@
+namespace sbox.box
+
+const LOOK_MS: u64 = 100
+const REST_MS: u64 = 500
+const IDLE_MS: u64 = 10_000
+
+pub struct Shelf { views: Vec<std.json.Value> = [], wanted: bool = true, checked: u64 = 0 }
+
+pub fn load_shelf() -> Shelf needs { sbox.Data, std.sys.Stdio } {
+    let views: Vec<std.json.Value> = []
+    for r in table_rows("SELECT doc FROM containers ORDER BY position") { if json_or_none(r[0]) is .Some(v) { views.push(v.clone()) } }
+    Shelf { views }
+}
+
+fn want_check(app: App) { app.shelf.with { s => { s.wanted = true } } }
+
+pub fn known_records(app: App) -> Vec<Record> {
+    want_check(app)
+    let all = app.store.with { st => st.records.values() }
+    all.sort_by { a, b => std.text.cmp(b.created_at, a.created_at) }
+    all
+}
+
+pub fn known_views(app: App) -> Vec<std.json.Value> {
+    want_check(app)
+    let active = active_id(app) ?? ""
+    let all = app.shelf.with { s => s.views.clone() }
+    [jo([(k.clone(), if k == "active" { jb((field_str(v, "id") ?? "") == active) } else { x.clone() }) for (k, x) in pairs_of(v)]) for v in all]
+}
+
+fn view_steps(views: Vec<std.json.Value>) -> Vec<sbox.Step> {
+    let out: Vec<sbox.Step> = [sbox.Step { sql: "DELETE FROM containers" }]
+    for i in 0..views.len() {
+        out.push(sbox.Step { sql: "INSERT INTO containers (id, position, doc) VALUES (?, ?, ?)", params: [t(field_str(views[i], "id") ?? ""), n(i), t(views[i].encode())] })
+    }
+    out
+}
+
+pub fn check_inventory(app: App) needs { Sys, sbox.Data } {
+    if !app.settings.hub || !app.settings.provider { return }
+    app.checking.with { _ => {
+        let busy = app.store.with { st => st.in_flight.clone() }
+        let all = app.store.with { st => st.records.values() }
+        let rows = rows_or_none(app)
+        if rows is .Some(list) {
+            for r in all { if !busy.contains(r.id) && !is_in_flight(app, r.id) { let _ = reconcile(app, r, rows) } }
+            let views = views_of(app, [c.clone() for c in list if c.state == "running"])
+            let moved = app.shelf.with { s => {
+                let was = ja(s.views.clone()).encode()
+                s.views = views.clone()
+                was != ja(views.clone()).encode()
+            } }
+            if moved { keep(view_steps(views), "the containers"); app.changed() }
+        }
+    } }
+}
+
+pub fn keep_inventory(app: App) needs { Sys, sbox.Data } {
+    while !app.is_leaving() {
+        let now = now_ms()
+        let due = app.shelf.with { s => {
+            let yes = now >= s.checked + (if s.wanted { REST_MS } else { IDLE_MS })
+            if yes { s.wanted = false }
+            yes
+        } }
+        if due {
+            check_inventory(app)
+            let done = now_ms()
+            app.shelf.with { s => { s.checked = done } }
+        } else { pause(LOOK_MS) }
+    }
+}

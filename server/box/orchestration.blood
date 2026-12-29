@@ -112,7 +112,7 @@ pub fn detail(app: App, r: Record) -> std.json.Value {
 }
 
 fn rows_or_none(app: App) -> Option<Vec<Row>> needs { Sys } {
-    match (try list_containers(app)) {
+    match (try list_containers(app, true)) {
         .Ok(rows) => .Some(rows.clone())
         .Err(e) => { std.sys.Stdio.eprintln("[orchestration] container ls failed; serving last-known state: ${e.why}"); .None }
     }
@@ -128,12 +128,15 @@ fn inspect_state(app: App, id: str) -> str needs { Sys } {
 
 fn reconcile(app: App, r: Record, rows: Option<Vec<Row>>) -> Option<Record> needs { Sys, sbox.Data } {
     let .Some(list) = rows else { return .Some(r.clone()) }
-    if list.any({ c => c.id == r.id && c.image == r.image && c.state == "running" }) {
+    let state: str = ""
+    let same = false
+    for c in list { if c.id == r.id { state = c.state.clone(); same = c.image == r.image } }
+    if state == "running" && same {
         let want = if record_serving(app, r) { "ready" } else { "starting" }
         if r.state != want { set_state(app, r.id, want, .Null) }
         return record_of(app, r.id)
     }
-    let state = inspect_state(app, r.id)
+    if state.is_empty() { state = inspect_state(app, r.id) }
     if state == "running" || state == "stopping" { return record_of(app, r.id) }
     if state == "stopped" || state == "exited" || state == "created" {
         if r.state != "stopped" { set_state(app, r.id, "stopped", .Null) }
@@ -147,10 +150,11 @@ fn reconcile(app: App, r: Record, rows: Option<Vec<Row>>) -> Option<Record> need
 pub fn list_records(app: App) -> Vec<Record> needs { Sys, sbox.Data } {
     let all = app.store.with { st => st.records.values() }
     all.sort_by { a, b => std.text.cmp(b.created_at, a.created_at) }
+    let busy = app.store.with { st => st.in_flight.clone() }
     let rows = rows_or_none(app)
     let out: Vec<Record> = []
     for r in all {
-        if is_in_flight(app, r.id) { out.push(r.clone()); continue }
+        if busy.contains(r.id) || is_in_flight(app, r.id) { out.push(r.clone()); continue }
         if reconcile(app, r, rows) is .Some(x) { out.push(x) }
     }
     out
@@ -264,7 +268,7 @@ fn build(app: App, id: str) needs { Sys, sbox.Data } fails { Broken } {
     }
     clone_repos(app, id)
     if is_aborted(app, id) { return }
-    if await_readiness(app, id) { set_state(app, id, "ready", .Null) }
+    if await_readiness(app, id) { check_inventory(app); set_state(app, id, "ready", .Null) }
     else if !is_aborted(app, id) { fail Broken { code: "readiness_timeout", message: "spacesd did not serve /health within ${BOOT_MS / 1000}s" } }
 }
 
@@ -320,6 +324,7 @@ pub fn destroy(app: App, id: str) -> std.json.Value needs { Sys, sbox.Data } fai
     }
     drop_record(app, id)
     forget_readiness(app, id)
+    check_inventory(app)
     ja([volume_json(v, true) for v in r.volumes])
 }
 

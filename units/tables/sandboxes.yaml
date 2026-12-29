@@ -3,7 +3,7 @@ group: Sandboxes
 doc: One sandbox that this server made. Podman runs the container, and this row says what it is for and how it goes.
 columns:
   id: {type: text, pk: true, doc: "Twelve hex digits. The container has the same name."}
-  state: {type: text, not_null: true, options: [creating, cloning, starting, ready, stopped, error], doc: Where it is in its life. The server compares it with podman whenever someone asks for the list.}
+  state: {type: text, not_null: true, options: [creating, cloning, starting, ready, stopped, error], doc: Where it is in its life. The list of the API comes from here, and a check in the background compares it with podman.}
   kind: {type: text, not_null: true, options: [headed, headless], doc: "headed has a desktop, headless only a shell."}
   image: {type: text, not_null: true, doc: The container image as it was asked for.}
   mcp_port: {type: int, not_null: true, doc: The port of the desktop tools on this machine.}

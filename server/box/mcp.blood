@@ -170,6 +170,7 @@ fn sandbox_create(app: App, args: std.json.Value) -> std.json.Value needs { Sys,
 fn sandbox_list(app: App) -> std.json.Value needs { Sys, sbox.Data } {
     let active = active_id(app)
     let on = (active ?? "").clone()
+    if app.settings.provider { let _ = list_records(app) }
     let all = all_sandboxes(app)
     let several = app.pool.with { s => !s.peers.is_empty() }
     let lines: Vec<str> = []

@@ -129,8 +129,10 @@ GET    /api/orchestration/healthz
 
 The lifecycle is a background pipeline: `creating → starting → cloning →
 ready`, persisted to SQLite (`data/sbox.db`, tables `sandboxes`, `repos`,
-`volumes` and `transitions`) and reconciled against the container CLI on every
-read — the CLI is the source of truth for whether a sandbox still exists.
+`volumes` and `transitions`). The CLI is the source of truth for whether a
+sandbox still exists. The two lists do not wait for it: they answer from SQLite
+(`sandboxes`, and `containers` for what runs), and a check in the background
+compares that with the CLI. The detail of one sandbox is checked on every read.
 
 A new database takes over the records of `tmp/orchestration-state.json`, the
 file of older versions, once. The file stays as it is.
@@ -453,7 +455,7 @@ What the podman/docker arm actually does:
 
 | internal call | becomes |
 |---|---|
-| `ls` (table) | `ps --format json`, re-emitted as that table |
+| `ls`, `ls -a` (table) | `ps --format json`, with `-a` or without, re-emitted as that table with the ports |
 | `inspect` | `inspect`, reshaped to `[{status.state, configuration.publishedPorts}]` |
 | `-c <n>` | `--cpus <n>` (podman's `-c` is cpu-shares, a different knob) |
 | `-p h:g` | `-p 127.0.0.1:h:g` |

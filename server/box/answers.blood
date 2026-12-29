@@ -25,8 +25,8 @@ pub fn answer(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Da
     }
 }
 
-pub fn all_sandboxes(app: App) -> Vec<std.json.Value> needs { Sys, sbox.Data } {
-    let own: Vec<std.json.Value> = if app.settings.provider { [list_item(app, r) for r in list_records(app)] } else { [] }
+pub fn all_sandboxes(app: App) -> Vec<std.json.Value> needs { Sys } {
+    let own: Vec<std.json.Value> = if app.settings.provider { [list_item(app, r) for r in known_records(app)] } else { [] }
     let rest = placed_docs(app)
     if rest.is_empty() { return own }
     for x in rest { own.push(x.clone()) }
@@ -34,13 +34,10 @@ pub fn all_sandboxes(app: App) -> Vec<std.json.Value> needs { Sys, sbox.Data } {
     own
 }
 
-fn all_containers(app: App) -> Response needs { Sys } {
+fn all_containers(app: App) -> Response {
     let out: Vec<std.json.Value> = []
     if app.settings.provider {
-        match (try container_views(app)) {
-            .Ok(list) => for c in list { if !is_placed(app, field_str(c, "id") ?? "") { out.push(tagged(app, c)) } }
-            .Err(e) => return refuse(500, e.why)
-        }
+        for c in known_views(app) { if !is_placed(app, field_str(c, "id") ?? "") { out.push(tagged(app, c)) } }
     }
     for c in far_containers(app) { out.push(c.clone()) }
     okay(jo([("containers", ja(out))]))
@@ -110,7 +107,7 @@ pub fn here(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data
             let viewer = copy_of(app.settings.config, "viewer")
             okay(jo([("viewer", if viewer.is_object() { viewer } else { jo([]) })]))
         }
-        "box.container_create" => match (try create_container(app, req.json() ?? jo([]))) { .Ok(v) => reply(201, v), .Err(e) => refuse(500, e.why) }
+        "box.container_create" => match (try create_container(app, req.json() ?? jo([]))) { .Ok(v) => { check_inventory(app); reply(201, v) }, .Err(e) => refuse(500, e.why) }
         "box.container" => match (try inspect_container(app, id)) { .Ok(v) => okay(jo([("id", js(id)), ("inspect", v.clone())])), .Err(e) => refuse(404, e.why) }
         "box.container_delete" => remove_container(app, id)
         "box.viewer" => match (try mint_viewer_url(app, id, req.param("origin") ?? "", req.base)) { .Ok(url) => okay(jo([("url", js(url))])), .Err(e) => refuse(503, e.why) }
@@ -135,9 +132,10 @@ pub fn here(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data
     }
 }
 
-fn remove_container(app: App, id: str) -> Response needs { Sys } {
+fn remove_container(app: App, id: str) -> Response needs { Sys, sbox.Data } {
     if (try lifecycle(app, "stop", id)) is .Err(e) { return refuse(500, e.why) }
     if (try delete_container(app, id)) is .Err(e) { return refuse(500, e.why) }
+    check_inventory(app)
     okay(jo([("deleted", js(id))]))
 }
 

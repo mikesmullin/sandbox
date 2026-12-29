@@ -5,7 +5,7 @@ pub const GUEST_QUIC: u64 = 3212
 pub const GUEST_EXEC: u64 = 3213
 const KNOWN_GOOD_MS: u64 = 30_000
 
-pub struct Row { id: str, image: str, state: str, ip: str }
+pub struct Row { id: str, image: str, state: str, ip: str, ports: Option<str> }
 
 pub fn token_secret(s: Settings) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.var("CUA_TOKEN_SECRET") is .Some(v) { return v }
@@ -23,14 +23,14 @@ pub fn container_token(app: App, id: str) -> str {
     std.text.to_hex(mac)
 }
 
-pub fn list_containers(app: App) -> Vec<Row> needs { Sys } fails { Fault } {
-    let out = cli(app, ["ls"])?
+pub fn list_containers(app: App, stopped_too: bool) -> Vec<Row> needs { Sys } fails { Fault } {
+    let out = cli(app, if stopped_too { ["ls", "-a"] } else { ["ls"] })?
     if out.failed() { fail Fault { why: "container ls failed: ${out.message()}" } }
     let rows: Vec<Row> = []
     let lines = std.text.lines(out.stdout)
     for i in 1..lines.len() {
         let parts = std.text.split_whitespace(lines[i])
-        if parts.len() >= 9 { rows.push(Row { id: parts[0].clone(), image: parts[1].clone(), state: parts[4].clone(), ip: parts[5].clone() }) }
+        if parts.len() >= 9 { rows.push(Row { id: parts[0].clone(), image: parts[1].clone(), state: parts[4].clone(), ip: parts[5].clone(), ports: parts.get_cloned(9) }) }
     }
     rows
 }
@@ -39,6 +39,18 @@ pub fn inspect_container(app: App, id: str) -> std.json.Value needs { Sys } fail
     let out = cli(app, ["inspect", id.clone()])?
     if out.failed() { fail Fault { why: "container inspect failed: ${out.message()}" } }
     std.json.Value.parse(out.stdout) catch { e => fail Fault { why: "inspect: unparsable output: ${e.format()}" } }
+}
+
+fn listed_port(ports: str, guest: u64) -> Option<u16> {
+    for item in std.text.split(ports, ",") {
+        let nums: Vec<u64> = []
+        for part in std.text.split(item, ":") {
+            let n: Option<u64> = try std.text.parse_u64(part)
+            nums.push(n ?? 0)
+        }
+        if nums.len() == 3 && nums[1] != 0 && guest >= nums[0] && guest < nums[0] + nums[2] { return .Some((nums[1] + guest - nums[0]).to_u16()) }
+    }
+    .None
 }
 
 pub fn published_port(app: App, id: str, guest: u64) -> Option<u16> needs { Sys } {
@@ -71,15 +83,17 @@ pub fn is_serving(app: App, id: str, port: u16, k: Kind) -> bool needs { Sys } {
 
 pub fn forget_readiness(app: App, id: str) { app.known_good.with { m => { let _ = m.remove(id) } } }
 
-pub fn container_views(app: App) -> Vec<std.json.Value> needs { Sys } fails { Fault } {
+pub fn container_views(app: App) -> Vec<std.json.Value> needs { Sys } fails { Fault } { views_of(app, list_containers(app, false)?) }
+
+fn views_of(app: App, rows: Vec<Row>) -> Vec<std.json.Value> needs { Sys } {
     let (headed, headless) = (image_for(app.settings, .Headed), image_for(app.settings, .Headless))
-    let rows = list_containers(app)?
     let active = active_id(app) ?? ""
     let out: Vec<std.json.Value> = []
     for c in rows {
         if c.image != headed && c.image != headless { continue }
         let kind = kind_of_image(app.settings, c.image)
-        let port = published_port(app, c.id, if kind.has_desktop() { GUEST_MCP } else { GUEST_EXEC })
+        let guest = if kind.has_desktop() { GUEST_MCP } else { GUEST_EXEC }
+        let port = match c.ports { .Some(p) => listed_port(p, guest), .None => published_port(app, c.id, guest) }
         let ready = match port { .Some(p) => c.state == "running" && is_serving(app, c.id, p, kind), .None => false }
         let from = if c.id.len() > 6 { c.id.len() - 6 } else { 0 }
         let pairs: Vec<(str, std.json.Value)> = [
