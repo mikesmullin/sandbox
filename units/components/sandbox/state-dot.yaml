@@ -3,10 +3,10 @@ group: Sandboxes
 doc: The state of a sandbox as a colour and a word.
 width: 160px
 props:
-  state: {type: enum, options: [creating, cloning, starting, ready, stopped, error], required: true}
+  state: {type: enum, options: [creating, cloning, starting, ready, stopped, error, offline], required: true}
   past: {type: bool, doc: "It was so once, so nothing moves."}
 derive:
-  tone: "state == 'ready' ? 'ok' : state == 'error' ? 'bad' : state == 'stopped' ? 'off' : 'busy'"
+  tone: "state == 'ready' ? 'ok' : state == 'error' ? 'bad' : state == 'stopped' || state == 'offline' ? 'off' : 'busy'"
 template: |
   <span class="dot is-{tone} {past ? 'is-past' : ''}"><i/>{state}</span>
 css: |
@@ -26,4 +26,5 @@ states:
   - {name: Starting, props: {state: starting}}
   - {name: Stopped, props: {state: stopped}}
   - {name: Error, props: {state: error}}
+  - {name: Offline, props: {state: offline}}
   - {name: Past, props: {state: starting, past: true}}

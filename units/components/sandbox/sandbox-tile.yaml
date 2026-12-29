@@ -13,10 +13,10 @@ state:
   armed: "=confirm"
 derive:
   desk: "box.kind == 'headed'"
-  shows: "desk && box.state != 'stopped' && box.state != 'error'"
+  shows: "desk && box.state != 'stopped' && box.state != 'error' && box.state != 'offline'"
   open: "box.state == 'ready' && desk && !busy"
-  why: "busy ? 'It is being destroyed…' : box.state == 'error' ? (box.error.message ?? 'It did not start.') : box.state == 'stopped' ? 'It is stopped.' : box.state == 'ready' ? 'A shell without a desktop' : 'It is starting…'"
-  notes: "filter([len(box.repos) ? len(box.repos) + (len(box.repos) == 1 ? ' repository' : ' repositories') : '', len(box.volumes) ? plural(len(box.volumes), 'mount') : ''], n => n != '')"
+  why: "busy ? 'It is being destroyed…' : box.state == 'error' ? (box.error.message ?? 'It did not start.') : box.state == 'offline' ? 'Its provider is offline.' : box.state == 'stopped' ? 'It is stopped.' : box.state == 'ready' ? 'A shell without a desktop' : 'It is starting…'"
+  notes: "filter([box.provider && !box.provider.local ? 'on ' + box.provider.name : '', len(box.repos) ? len(box.repos) + (len(box.repos) == 1 ? ' repository' : ' repositories') : '', len(box.volumes) ? plural(len(box.volumes), 'mount') : ''], n => n != '')"
 on:
   bin: |
     when armed: emit drop {id: box.id}
@@ -59,5 +59,7 @@ states:
   - {name: Shell, props: {box: {"id":"1a2b3c4d5e6f","kind":"headless","image":"sbox-headless:latest","state":"ready","error":null,"repos":[],"volumes":[{},{}],"createdAt":"2026-01-05T12:00:00Z"}}}
   - {name: Stopped, props: {box: {"id":"1a2b3c4d5e6f","kind":"headed","image":"sbox-desktop:latest","state":"stopped","error":null,"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}
   - {name: Failed, props: {box: {"id":"1a2b3c4d5e6f","kind":"headed","image":"sbox-desktop:latest","state":"error","error":{"code":"create_failed","message":"There is no such image."},"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}
+  - {name: On a provider, props: {box: {"id":"1a2b3c4d5e6f","kind":"headless","image":"sbox-headless:latest","state":"ready","error":null,"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z","provider":{"id":"a1","name":"laptop","online":true,"local":false}}}}
+  - {name: Provider is offline, props: {box: {"id":"1a2b3c4d5e6f","kind":"headed","image":"sbox-desktop:latest","state":"offline","error":null,"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z","provider":{"id":"a1","name":"laptop","online":false,"local":false}}}}
   - {name: Bin is armed, props: {confirm: true, box: {"id":"1a2b3c4d5e6f","kind":"headless","image":"sbox-desktop:latest","state":"ready","error":null,"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}
   - {name: Is being destroyed, props: {busy: true, box: {"id":"1a2b3c4d5e6f","kind":"headed","image":"sbox-desktop:latest","state":"ready","error":null,"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}

@@ -1,0 +1,254 @@
+namespace sbox.box
+
+pub const LINES: u64 = 64
+const REPORT_MS: u64 = 15_000
+const BEAT_MS: u64 = 5_000
+const HUSH_MS: u64 = 30_000
+const DIAL_MS: u64 = 10_000
+
+const FAR_FUNS: [str; 17] = [
+    "box.container_create", "box.container", "box.container_delete", "box.viewer", "box.picture", "box.open", "box.thumb", "box.snapshot",
+    "box.sandbox_create", "box.sandbox", "box.sandbox_delete", "box.gui_tools", "box.gui_tool", "box.gui_rpc", "box.exec_tools", "box.exec_bash", "box.exec_rpc",
+]
+
+pub struct Tie { session: str = "" }
+
+pub struct HubAddress { host: str, port: u16, token: str, ca: Vec<u8> }
+
+pub fn hub_address(s: Settings) -> HubAddress fails { Fault } {
+    let .Some(given) = s.choice("SBOX_HUB", "", "hub") else { fail Fault { why: "a provider needs the address of its hub: SBOX_HUB, or `hub:` in ~/.config/sbox/config.yaml" } }
+    let .Some(joined) = s.choice("SBOX_HUB_KEY", "", "hub_key") else { fail Fault { why: "a provider needs the key of its hub: SBOX_HUB_KEY, or `hub_key:` in ~/.config/sbox/config.yaml. The hub has it in .sbox-provider-key" } }
+    if given.starts_with("http://") { fail Fault { why: "the link to a hub is always TLS, so its address has no http://" } }
+    let text = strip_all((std.text.strip_prefix(given, "https://") ?? given).clone(), "/")
+    let token = joined.clone()
+    let ca: Vec<u8> = []
+    if (try std.text.split_once(joined, ".")) is .Ok(p) {
+        token = p.before.clone()
+        let der: Option<Vec<u8>> = try std.enc.base64_decode_vec(p.after, .Standard)
+        ca = der ?? []
+        if ca.is_empty() { fail Fault { why: "the key of the hub is cut or changed" } }
+    }
+    let (host, port) = host_and_port(text, if ca.is_empty() { 443 } else { HUB_PORT })
+    HubAddress { host, port, token, ca }
+}
+
+fn trust(h: HubAddress) -> tls.ClientConfig needs { std.sys.TlsRoots } fails { Fault } {
+    if h.ca.is_empty() {
+        let name = tls.ServerName.parse(h.host) catch { _ => fail Fault { why: "${h.host} is no name for a certificate" } }
+        let roots = tls.TrustStore.system() catch { _ => fail Fault { why: "this machine has no list of trusted authorities" } }
+        return tls.ClientConfig { server_name: name, roots }
+    }
+    let name = tls.ServerName.parse(LINK_NAME) catch { _ => fail Fault { why: "bad link name" } }
+    let roots = tls.TrustStore.new()
+    let added = try roots.insert_der(h.ca)
+    if added is .Err(_) { fail Fault { why: "the key of the hub is cut or changed" } }
+    tls.ClientConfig { server_name: name, roots }
+}
+
+fn random_seed() -> [u8; 32] needs { std.sys.Random } fails { Fault } {
+    let out: [u8; 32] = [0; 32]
+    let bytes = std.sys.Random.bytes(32) catch { _ => fail Fault { why: "no randomness" } }
+    for i in 0..32 { out[i] = bytes[i] }
+    out
+}
+
+fn hello_text(app: App, role: str, session: str) -> str needs { std.sys.Fs } {
+    jo([
+        ("role", js(role)), ("session", js(session)), ("id", js(app.me.id)), ("name", js(app.me.name)), ("cpus", jn(app.me.cpus)), ("memory", jn(app.me.memory)), ("free", jn(free_memory())),
+        ("runtime", js(runtime_name(app))), ("binds", jb(!shared_folders(app.settings).is_empty())),
+    ]).encode()
+}
+
+fn call_hub(app: App, h: HubAddress, mut p: std.sys.Poller, role: str, session: str) -> End needs { Sys } fails { Fault } {
+    let config = trust(h)?
+    let seed = random_seed()?
+    let place = "${h.host}:${h.port}"
+    let fd = try {
+        let fd = connect_any(h.host, h.port, DIAL_MS)?
+        let ready = try { std.sys.Net.set_nonblocking(fd, true)?; std.sys.Poll.register(mut p, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))? }
+        if ready is .Err(e) { std.sys.Net.close_quiet(move fd); fail e }
+        fd
+    }
+    match move fd {
+        .Err(e) => fail Fault { why: "cannot reach the hub at $place: $e" }
+        .Ok(fd) => {
+            let raw = fd.borrow().raw_fd()
+            let hs = tls.io.Handshake.client(move config, move fd, seed, std.time.Timestamp { ns: std.sys.Clock.wall().ns }, now_ms(), DIAL_MS)
+            match move finish_shake(mut p, raw, move hs) {
+                .Err(why) => fail Fault { why: "no trusted connection to the hub at $place: $why" }
+                .Ok(e) => {
+                    let _ = try e.settle(mut p)
+                    e.tx.push_str("GET /link HTTP/1.1\r\nhost: $place\r\nconnection: Upgrade\r\nupgrade: sbox-link\r\nauthorization: Bearer ${h.token}\r\nx-sbox-hello: ${hello_text(app, role, session)}\r\n\r\n")
+                    match (try read_welcome(mut p, mut e)) {
+                        .Ok(_) => e
+                        .Err(x) => { e.close(); fail Fault { why: "the hub at $place: ${x.why}" } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn read_welcome(mut p: std.sys.Poller, mut e: End) needs { Sys } fails { Fault } {
+    let deadline = after_ms(DIAL_MS)
+    if !e.finish(mut p, deadline) { fail Fault { why: "the connection broke" } }
+    let end: u64 = 0
+    while end == 0 {
+        if head_end(e.rx, 0) is .Some(at) { end = at }
+        else if e.ended || e.dead || !e.await_input(mut p, deadline) { fail Fault { why: "no answer" } }
+    }
+    let first = std.text.lines(std.text.from_utf8_lossy(e.rx.view_range(0, end)))[0].clone()
+    e.rx.consume(end)
+    if first.contains(" 101") { return }
+    let _ = e.await_input(mut p, after_ms(500))
+    fail Fault { why: "$first ${std.text.from_utf8_lossy(e.rx.view_range(0, e.rx.len())).trim()}" }
+}
+
+fn tie_of(app: App) -> str { app.tie.with { x => x.session.clone() } }
+
+pub fn keep_control(app: App, h: HubAddress) needs { Sys, sbox.Data } {
+    let wait: u64 = 1_000
+    let told: str = ""
+    while true {
+        let session = random_hex(12)
+        match move (try std.sys.Poll.open()) {
+            .Err(e) => { std.sys.Stdio.eprintln("[provider] $e"); pause(1000) }
+            .Ok(p) => {
+                match move (try call_hub(app, h, mut p, "control", session)) {
+                    .Err(e) => {
+                        if e.why != told { std.sys.Stdio.eprintln("[provider] ${e.why}. It tries again."); told = e.why.clone() }
+                        pause(wait)
+                        wait = if wait < 8_000 { wait * 2 } else { 15_000 }
+                    }
+                    .Ok(e) => {
+                        wait = 1_000
+                        told = ""
+                        app.tie.with { x => { x.session = session.clone() } }
+                        print("[provider] ${app.me.name} (${app.me.id}) belongs to the hub at ${h.host}:${h.port}")
+                        report_to(app, mut p, mut e)
+                        app.tie.with { x => { x.session = "" } }
+                        std.sys.Stdio.eprintln("[provider] the hub is gone. It tries again.")
+                        e.close()
+                        pause(500)
+                    }
+                }
+                let _ = try std.sys.Poll.close(mut p)
+            }
+        }
+    }
+}
+
+fn report(app: App) -> std.json.Value needs { Sys, sbox.Data } {
+    let records = list_records(app)
+    let views = container_views(app) catch { _ => [] }
+    jo([("sandboxes", ja([list_item(app, r) for r in records])), ("containers", ja(views.clone())), ("running", jn(live_here(app))), ("free", jn(free_memory()))])
+}
+
+fn report_to(app: App, mut p: std.sys.Poller, mut e: End) needs { Sys, sbox.Data } {
+    let heard = now_ms()
+    let said: u64 = 0
+    let reported: u64 = 0
+    let pulse: u64 = 0
+    while !e.ended && !e.dead {
+        let now = now_ms()
+        if now > heard + SILENT_MS { return }
+        let beat = app.pulse().0
+        if reported == 0 || beat != pulse || now > reported + REPORT_MS {
+            pulse = beat
+            e.tx.push_str(report(app).encode())
+            e.tx.push_str("\n")
+            reported = now_ms()
+            said = reported
+        } else if now > said + BEAT_MS {
+            e.tx.push_str("{\"free\":${free_memory()}}\n")
+            said = now
+        }
+        let _ = e.push()
+        let _ = e.await_input(mut p, after_ms(200))
+        while e.line() is .Some(_) { heard = now_ms() }
+    }
+}
+
+pub fn serve_line(app: App, h: HubAddress, i: u64) needs { Sys, sbox.Data } {
+    pause(i * 20)
+    while true {
+        let session = tie_of(app)
+        if session.is_empty() { pause(250); continue }
+        match move (try std.sys.Poll.open()) {
+            .Err(_) => pause(1000)
+            .Ok(p) => {
+                match move (try call_hub(app, h, mut p, "line", session)) {
+                    .Err(_) => pause(1000)
+                    .Ok(e) => { take_orders(app, mut p, mut e, session); e.close() }
+                }
+                let _ = try std.sys.Poll.close(mut p)
+            }
+        }
+    }
+}
+
+fn take_orders(app: App, mut p: std.sys.Poller, mut e: End, session: str) needs { Sys, sbox.Data } {
+    let quiet = now_ms()
+    while !e.ended && !e.dead {
+        let .Some(text) = e.line() else {
+            if tie_of(app) != session { return }
+            if now_ms() > quiet + HUSH_MS { e.tx.push_str("\n"); quiet = now_ms(); let _ = e.push() }
+            let _ = e.await_input(mut p, after_ms(2000))
+            continue
+        }
+        let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+        let .Some(order) = parsed else { return }
+        if (field_str(order, "do") ?? "") == "view" {
+            e.tx.push_str("{\"ok\":true}\n")
+            let h = ViewHead { method: field_str(order, "method") ?? "GET", target: field_str(order, "target") ?? "/", headers: pairs_from(copy_of(order, "headers")) }
+            serve_view(app, mut p, mut e, h, [x.as_str() ?? "" for x in elems(order, "ancestors")])
+            let _ = e.finish(mut p, after_ms(HEAD_MS))
+            return
+        }
+        let size = field_u64(order, "size") ?? 0
+        if size > 4 * MAX_BODY { return }
+        let .Some(body) = e.take(mut p, size, after_ms(HEAD_MS)) else { return }
+        let res = obey(app, order, body)
+        e.tx.push_str(jo([("status", jn(res.status)), ("type", js(res.content_type)), ("headers", pairs_json(res.headers)), ("size", jn(res.body.len()))]).encode())
+        e.tx.push_str("\n")
+        e.tx.push_bytes(res.body)
+        if !e.finish(mut p, after_ms(HEAD_MS)) { return }
+        quiet = now_ms()
+    }
+}
+
+fn obey(app: App, order: std.json.Value, body: Vec<u8>) -> Response needs { Sys, sbox.Data } {
+    let fun = field_str(order, "fun") ?? ""
+    if !FAR_FUNS.any({ f => f == fun }) { return no(fun, 501, "not_supported", "This provider does not know $fun. Its version may be older than that of the hub.") }
+    let query: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for (k, v) in pairs_from(copy_of(order, "query")) { query.insert(k.clone(), v.clone()) }
+    let req = Request { holes: pairs_from(copy_of(order, "holes")), query, headers: pairs_from(copy_of(order, "headers")), body: body.clone(), base: field_str(order, "base") ?? "" }
+    if fun == "box.sandbox_create" { if refused_share(app, req) is .Some(why) { return deny_with(403, "not_shared", why, .None) } }
+    let res = here(app, fun, req)
+    if fun == "box.container_create" || fun == "box.container_delete" { app.changed() }
+    res
+}
+
+pub fn shared_folders(s: Settings) -> Vec<str> {
+    let text = s.choice("SBOX_PROVIDER_BINDS", "provider", "binds") ?? ""
+    [f.trim().clone() for f in std.text.split(text, ",") if f.trim().starts_with("/")]
+}
+
+fn is_inside(path: str, folder: str) -> bool {
+    let top = strip_all(folder, "/")
+    path == top || path.starts_with("$top/")
+}
+
+fn refused_share(app: App, req: Request) -> Option<str> needs { std.sys.Fs } {
+    let body = req.json() ?? jo([])
+    if !elems(body, "devices").is_empty() { return .Some("The provider ${app.me.name} lends no devices.") }
+    let folders = shared_folders(app.settings)
+    for v in elems(body, "volumes") {
+        if (field_str(v, "type") ?? "") != "bind" { continue }
+        let path = field_str(v, "path") ?? ""
+        let real = std.path.resolve(path) ?? ""
+        let fine = !real.is_empty() && !std.text.split(path, "/").any({ x => x == ".." }) && folders.any({ f => is_inside(real, std.path.resolve(f) ?? f) })
+        if !fine { return .Some("The provider ${app.me.name} does not share $path. Its owner lists the folders it shares in SBOX_PROVIDER_BINDS.") }
+    }
+    .None
+}

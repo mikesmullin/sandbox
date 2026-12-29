@@ -1,0 +1,20 @@
+api: providers
+base: /api/orchestration/providers
+error_form: coded
+doc: The machines of the pool. A provider comes by itself when it starts with the address and the key of this hub.
+routes:
+  list:
+    get: ""
+    doc: Every machine that ever came, and whether it is there now.
+    run: box.providers
+    out: {providers: any}
+  forget:
+    delete: /{id}
+    doc: Takes an offline provider and its sandboxes off the lists. It touches nothing on that machine, and it may come back.
+    in:
+      id: {type: str}
+    run: box.provider_forget
+    errors:
+      not_found: {status: 404, message: There is no such provider.}
+      provider_online: {status: 409, message: The provider is online., fix: Stop it first.}
+    out: {id: str, forgotten: bool}

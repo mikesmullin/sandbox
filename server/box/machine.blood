@@ -1,0 +1,36 @@
+namespace sbox.box
+
+pub struct Machine { id: str, name: str, cpus: u64, memory: u64 }
+
+pub fn this_machine(s: Settings) -> Machine needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let path = "${s.root}/.sbox-provider-id"
+    let id = (std.sys.Fs.read_text(path) ?? "").trim()
+    if id.is_empty() {
+        id = random_hex(8)
+        write_private(path, "$id\n")
+    }
+    let stat = std.sys.Fs.read_text("/proc/stat") ?? ""
+    let cpus: u64 = 0
+    for line in std.text.lines(stat) { if line.starts_with("cpu") && !line.starts_with("cpu ") { cpus += 1 } }
+    Machine { id, name: clip_chars(s.choice("SBOX_PROVIDER_NAME", "provider", "name") ?? (s.filled("HOSTNAME") ?? "provider"), 64), cpus: if cpus == 0 { 4 } else { cpus }, memory: memory_of("MemTotal:") }
+}
+
+pub fn free_memory() -> u64 needs { std.sys.Fs } { memory_of("MemAvailable:") }
+
+fn memory_of(name: str) -> u64 needs { std.sys.Fs } {
+    for line in std.text.lines(std.sys.Fs.read_text("/proc/meminfo") ?? "") {
+        if !line.starts_with(name) { continue }
+        let n: Option<u64> = try std.text.parse_u64(std.text.split_whitespace(line).get_cloned(1) ?? "0")
+        return (n ?? 0) * 1024
+    }
+    0
+}
+
+pub fn is_live(state: str) -> bool { state != "stopped" && state != "error" && state != "offline" }
+
+pub fn live_here(app: App) -> u64 {
+    let all = app.store.with { st => st.records.values() }
+    let n: u64 = 0
+    for r in all { if is_live(r.state) { n += 1 } }
+    n
+}

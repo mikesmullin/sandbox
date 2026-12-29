@@ -4,5 +4,8 @@
 /desktop/dist/
 /.cua-secret
 /.sbox-lan-token
+/.sbox-provider-key
+/.sbox-provider-id
+/.hub-tls/
 /.viewer-tls/
 /tmp/

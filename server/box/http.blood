@@ -8,6 +8,7 @@ pub struct Request {
     query: std.OrderedMap<str, str>
     headers: Vec<(str, str)>
     body: Vec<u8>
+    base: str = ""
 }
 
 pub struct Response {
@@ -186,14 +187,27 @@ pub fn percent_encode(s: str) -> str {
     out.into_str_lossy()
 }
 
-pub fn address(host: str, port: u16) -> std.sys.SocketAddr needs { std.sys.Dns } fails { std.sys.IoError } {
+pub fn address(host: str, port: u16) -> std.sys.SocketAddr needs { std.sys.Dns } fails { std.sys.IoError } { addresses(host, port)?[0] }
+
+pub fn addresses(host: str, port: u16) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } fails { std.sys.IoError } {
     let direct: Option<std.sys.SocketAddr> = try std.sys.SocketAddr.parse_ip(host, port)
-    if direct is .Some(a) { return a }
+    if direct is .Some(a) { return [a] }
     let names = std.sys.Dns.resolve(host) catch { _ => fail io_fault(.NotFound, "could not resolve $host") }
     let found: Option<Vec<std.sys.SocketAddr>> = try std.sys.SocketAddr.from_dns(names, port)
     let list = found ?? []
     if list.is_empty() { fail io_fault(.NotFound, "could not resolve $host") }
-    list[0]
+    list
+}
+
+pub fn connect_any(host: str, port: u16, timeout_ms: u64) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    let last = io_fault(.NotFound, "could not resolve $host")
+    for a in addresses(host, port)? {
+        match move (try std.sys.Net.connect(a, .Some(std.os.Timespec { sec: (timeout_ms / 1000).to_i64(), nsec: 0 }))) {
+            .Ok(fd) => return move fd
+            .Err(e) => { last = e.clone() }
+        }
+    }
+    fail last
 }
 
 pub fn dial(host: str, port: u16, deadline: u64) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns } fails { std.sys.IoError } {

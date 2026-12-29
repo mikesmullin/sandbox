@@ -171,11 +171,20 @@ for (const kind of ['click', 'dblclick', 'input', 'change', 'keydown', 'submit',
   const link = kind === 'click' && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.target.closest?.('a[href^="/"]')
   if (link && !link.target) { e.preventDefault(); act.go({ to: link.getAttribute('href') }); return }
   if (kind === 'keydown' && !e.isComposing && !(e.key === 'Enter' && e.shiftKey) && e.target.closest('[data-keys]')?.dataset.keys.split(' ').includes(e.key)) e.preventDefault()
+  const video = kind === 'click' && e.target.closest?.('a[data-mint]')
+  if (video) { e.preventDefault(); mint(video.getAttribute('href')); return }
   if (kind === 'click' && e.target.closest?.('a[target]')) return
   if (kind === 'change' && e.target.type === 'file') { chosen(el, e); return }
   const heard = tell(el, e, kind)
   if (heard) { if (kind === 'keydown' && (e.key === 'Enter' || e.key === 's') && (e.ctrlKey || e.metaKey)) e.preventDefault(); draw() }
 })
+
+async function mint(from) {
+  const tab = open('', '_blank'); if (!tab) return
+  tab.opener = null
+  const r = await fetch(from + '?origin=' + encodeURIComponent(location.origin)).catch(() => null), d = await r?.json().catch(() => null)
+  if (r?.ok) tab.location.replace(d.url); else { tab.document.body.textContent = d?.error ?? 'The server does not answer.' }
+}
 
 async function chosen(el, e) {
   const input = e.target, f = input.files[0]; if (!f) return

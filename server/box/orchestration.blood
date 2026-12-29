@@ -39,8 +39,9 @@ fn is_in_flight(app: App, id: str) -> bool { app.store.with { st => st.in_flight
 pub fn active_id(app: App) -> Option<str> { app.store.with { st => st.active.clone() } }
 
 pub fn set_active(app: App, id: str) needs { Sys, sbox.Data } fails { Fault } {
+    let far = is_placed(app, id)
     let found = app.store.with { st => {
-        let known = st.records.contains(id)
+        let known = far || st.records.contains(id)
         if known { st.active = .Some(id.clone()); st.save_active() }
         known
     } }
@@ -89,11 +90,13 @@ fn item_pairs(r: Record) -> Vec<(str, std.json.Value)> {
     out
 }
 
-pub fn list_item(r: Record) -> std.json.Value { jo(item_pairs(r)) }
+fn tell_home(app: App, mut out: Vec<(str, std.json.Value)>) {
+    if app.settings.hub { out.push(("provider", provider_tag(app.me.id, app.me.name, true, true))) }
+}
 
-pub fn list_item_active(r: Record, active: bool) -> std.json.Value {
+pub fn list_item(app: App, r: Record) -> std.json.Value {
     let out = item_pairs(r)
-    out.push(("active", jb(active)))
+    tell_home(app, mut out)
     jo(out)
 }
 
@@ -104,6 +107,7 @@ pub fn detail(app: App, r: Record) -> std.json.Value {
     out.push(("token", js(container_token(app, r.id))))
     out.push(("transitions", transitions_json(r)))
     out.push(("updatedAt", js(r.updated_at)))
+    tell_home(app, mut out)
     jo(out)
 }
 

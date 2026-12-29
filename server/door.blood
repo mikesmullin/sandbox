@@ -1,0 +1,31 @@
+namespace sbox
+
+const LOGIN: str = r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>sbox</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0b0d;color:#ddd;font:14px system-ui}form{display:flex;flex-direction:column;gap:10px;width:320px}input,button{padding:9px 11px;border-radius:7px;border:1px solid #333;background:#161619;color:inherit;font:inherit}button{background:#8b8bf5;color:#0b0b14;font-weight:700;border:0}p{margin:0;color:#999}</style>
+<form><b>sbox</b><p>The token is in .sbox-lan-token on the hub.</p><input type="password" autocomplete="current-password" aria-label="Token" autofocus><button>Enter</button><p role="alert"></p></form>
+<script>document.forms[0].onsubmit=async e=>{e.preventDefault();const r=await fetch('/_login',{headers:{authorization:'Bearer '+document.querySelector('input').value.trim()}});if(r.ok)location.reload();else document.querySelector('[role=alert]').textContent='This is not the token.'}</script></html>"#
+
+priv fn pass_of(app: sbox.box.App) -> str { let mac: Vec<u8> = []; mac.push_bytes(std.crypto.hmac_sha256(app.secret, "session ${app.token}")); std.text.to_hex(mac) }
+
+priv fn has_token(app: sbox.box.App, c: hyper.Ctx) -> bool {
+    let given = c.header("Authorization") ?? ""
+    given.starts_with("Bearer ") && sbox.box.same_secret(given[7..].trim(), app.token)
+}
+
+priv fn has_pass(app: sbox.box.App, c: hyper.Ctx) -> bool {
+    let pass = pass_of(app)
+    for part in std.text.split(c.header("Cookie") ?? "", ";") { let x = part.trim(); if x.starts_with("sbox_pass=") && sbox.box.same_secret(x[10..], pass) { return true } }
+    false
+}
+
+pub fn door(app: sbox.box.App, c: hyper.Ctx) -> Option<http.Response> {
+    if !app.settings.wants_auth() || c.path() == "/healthz" || c.path() == "/mcp" { return .None }
+    let token = has_token(app, c)
+    if c.path() == "/_login" && token {
+        let secure = if (c.header("X-Forwarded-Proto") ?? "") == "https" { "; Secure" } else { "" }
+        return .Some(http.Response.text(200, "{\"ok\":true}").with_content_type("application/json").with_header("Cache-Control", "no-store").with_header("Set-Cookie", "sbox_pass=${pass_of(app)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000$secure"))
+    }
+    if token || has_pass(app, c) { return .None }
+    if (c.header("Accept") ?? "").contains("text/html") { return .Some(http.Response.text(401, LOGIN.clone()).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-store")) }
+    .Some(http.Response.text(401, "{\"error\":{\"code\":\"unauthorized\",\"message\":\"Bearer token required\"}}").with_content_type("application/json").with_header("Cache-Control", "no-store").with_header("WWW-Authenticate", "Bearer"))
+}

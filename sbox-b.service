@@ -1,11 +1,11 @@
 [Unit]
-Description=sbox-b sandbox backend (127.0.0.1:3000)
+Description=sbox hub and local provider (127.0.0.1:3000)
 After=network.target
 
 [Service]
 Type=exec
 WorkingDirectory=/workspace/sbox-b-blood
-ExecStart=/workspace/sbox-b-blood/.build/sbox-b
+ExecStart=/workspace/sbox-b-blood/.build/sbox --hub --provider
 KillMode=process
 Restart=on-failure
 RestartSec=3

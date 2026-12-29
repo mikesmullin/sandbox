@@ -1,0 +1,581 @@
+namespace sbox.box
+
+const ASK_MS: u64 = 600_000
+const LINE_MS: u64 = 5_000
+const SILENT_MS: u64 = 25_000
+const SETTLE_MS: u64 = 20_000
+const GONE_MS: u64 = 60_000
+pub const LINK_NAME: str = "hub.sbox.internal"
+pub const HUB_PORT: u16 = 3200
+
+pub enum Home { Here, Far(str), Nowhere }
+
+pub struct Refused { status: u64, code: str, message: str }
+
+pub struct Peer {
+    id: str
+    name: str
+    session: str = ""
+    heard: u64 = 0
+    seen: str = ""
+    cpus: u64 = 1
+    memory: u64 = 0
+    free: u64 = 0
+    running: u64 = 0
+    runtime: str = ""
+    binds: bool = false
+    containers: Vec<std.json.Value> = []
+}
+
+pub struct Placed { peer: str, doc: std.json.Value, at: u64 }
+pub struct Line { session: str, end: End }
+
+pub struct Pool {
+    peers: Map<str, Peer>
+    placed: Map<str, Placed>
+    gone: Map<str, u64>
+    controls: Vec<Line>
+    lines: Vec<Line>
+}
+
+pub struct HubId { cert: Vec<u8>, key: Vec<u8>, token: str }
+
+struct Hello { role: str, session: str, peer: Peer }
+struct News { said: Vec<(str, str)>, lost: Vec<str> }
+
+fn Peer.online(p: Peer) -> bool { !p.session.is_empty() }
+
+pub fn Pool.close(move s: Pool) needs { std.sys.Net } {
+    let Pool { peers: _, placed: _, gone: _, controls, lines } = move s
+    for l in move controls { Line.close(move l) }
+    for l in move lines { Line.close(move l) }
+}
+
+fn Line.close(move l: Line) needs { std.sys.Net } {
+    let Line { session: _, end } = move l
+    end.close()
+}
+
+pub fn hub_id(s: Settings) -> HubId needs { Sys } fails { Fault } {
+    let dir = "${s.root}/.hub-tls"
+    let path = "${s.root}/.sbox-provider-key"
+    let cert = std.sys.Fs.read("$dir/cert.der") ?? []
+    let key = std.sys.Fs.read("$dir/key.der") ?? []
+    let joined = (std.sys.Fs.read_text(path) ?? "").trim()
+    if cert.is_empty() || key.is_empty() || !joined.contains(".") {
+        let made = issue(LINK_NAME)?
+        cert = made.cert.clone()
+        key = made.key.clone()
+        save_der("$dir/cert.der", cert)
+        save_der("$dir/key.der", key)
+        joined = "${random_hex(32)}.${std.enc.base64_str(made.ca, .Standard)}"
+        write_private(path, "$joined\n")
+        print("[hub] made the key for providers: $path")
+    }
+    HubId { cert, key, token: std.text.split(joined, ".")[0].clone() }
+}
+
+pub fn listen_address(s: Settings) -> (str, u16) {
+    let text = s.choice("SBOX_HUB_LISTEN", "", "hub_listen") ?? "127.0.0.1"
+    host_and_port(text, HUB_PORT)
+}
+
+pub fn host_and_port(text: str, fallback: u16) -> (str, u16) {
+    if (try std.text.rsplit_once(text, ":")) is .Ok(p) {
+        let n: Option<u64> = try std.text.parse_u64(p.after)
+        let port = n ?? 0
+        if port > 0 && port < 65_536 && (!p.before.contains(":") || p.before.ends_with("]")) { return (std.text.trim_matches(p.before, "[]").clone(), port.to_u16()) }
+    }
+    (std.text.trim_matches(text, "[]").clone(), fallback)
+}
+
+fn is_id(s: str) -> bool {
+    let b: [u8] = s
+    !b.is_empty() && b.len() <= 80 && b.all({ c => std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' })
+}
+
+pub fn pairs_json(all: Vec<(str, str)>) -> std.json.Value { ja([strs([x.0.clone(), x.1.clone()]) for x in all]) }
+
+pub fn pairs_from(v: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for x in items_of(v) { let two = items_of(x); if two.len() == 2 { out.push((two[0].as_str() ?? "", two[1].as_str() ?? "")) } }
+    out
+}
+
+fn Pool.id_of(s: Pool, session: str) -> str {
+    if session.is_empty() { return "" }
+    for p in s.peers.values_view() { if p.session == session { return p.id.clone() } }
+    ""
+}
+
+fn change_peer(app: App, id: str, f: (mut Peer) -> () from { f }) {
+    app.pool.with { s => if s.peers.index_of_opt(id) is .Some(at) { s.peers.with_value_mut(at, { p => f(mut p) }) } }
+}
+
+fn session_of(app: App, id: str) -> str { app.pool.with { s => match s.peers.get_view(id) { .Some(p) => p.session.clone(), .None => "" } } }
+fn is_current(app: App, session: str) -> bool { app.pool.with { s => !s.id_of(session).is_empty() } }
+pub fn name_of(app: App, id: str) -> str { app.pool.with { s => match s.peers.get_view(id) { .Some(p) => p.name.clone(), .None => id.clone() } } }
+
+pub fn gate_worker(app: App, listener: std.os.Fd, id: HubId) needs { Sys, sbox.Data } {
+    let server: Option<tls.TlsServer> = try tls_server(id.cert, id.key)
+    let serving = server is .Some(_)
+    while serving {
+        match move (try std.sys.Net.accept_nonblocking(listener)) {
+            .Err(e) => { std.sys.Stdio.eprintln("[hub] accept: $e"); pause(50) }
+            .Ok(fd) => admit(app, server, id.token, move fd)
+        }
+    }
+    match move server { .Some(s) => tls.TlsServer.close(move s), .None => {} }
+}
+
+fn admit(app: App, server: Option<tls.TlsServer>, token: str, move fd: std.os.Fd) needs { Sys, sbox.Data } {
+    match move (try std.sys.Poll.open()) {
+        .Err(_) => std.sys.Net.close_quiet(move fd)
+        .Ok(p) => {
+            let _ = try std.sys.Poll.register(mut p, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))
+            match move shake(mut p, server, move fd) {
+                .None => {}
+                .Some(c) => {
+                    let _ = try c.settle(mut p)
+                    let hello = greet(mut p, mut c, token)
+                    c.leave(mut p)
+                    match hello { .Some(h) => keep_line(app, h, move c), .None => c.close() }
+                }
+            }
+            let _ = try std.sys.Poll.close(mut p)
+        }
+    }
+}
+
+fn greet(mut p: std.sys.Poller, mut c: End, token: str) -> Option<Hello> needs { Sys } {
+    let .Some(h) = view_head(mut p, mut c) else { return .None }
+    if h.method != "GET" || h.target != "/link" { say(mut p, mut c, "404 Not Found", "providers connect here\n"); return .None }
+    if !same_secret(h.first("authorization") ?? "", "Bearer $token") { say(mut p, mut c, "401 Unauthorized", "the key of the provider is wrong\n"); return .None }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(h.first("x-sbox-hello") ?? "")
+    let doc = parsed ?? .Null
+    let (id, session) = (field_str(doc, "id") ?? "", field_str(doc, "session") ?? "")
+    if !is_id(id) || !is_id(session) { say(mut p, mut c, "400 Bad Request", "malformed hello\n"); return .None }
+    send_raw(mut p, mut c, "HTTP/1.1 101 Switching Protocols\r\nupgrade: sbox-link\r\nconnection: Upgrade\r\n\r\n")
+    if c.dead { return .None }
+    let cpus = field_u64(doc, "cpus") ?? 1
+    .Some(Hello {
+        role: field_str(doc, "role") ?? ""
+        session: session.clone()
+        peer: Peer {
+            id, session, name: clip_chars(field_str(doc, "name") ?? "provider", 64), heard: now_ms(), seen: now_iso(), cpus: if cpus == 0 { 1 } else { cpus }, memory: field_u64(doc, "memory") ?? 0,
+            free: field_u64(doc, "free") ?? 0, runtime: field_str(doc, "runtime") ?? "", binds: match doc.get_view("binds") { .Some(b) => b.as_bool() ?? false, .None => false },
+        }
+    })
+}
+
+fn keep_line(app: App, h: Hello, move c: End) needs { Sys, sbox.Data } {
+    if h.role != "control" {
+        app.pool.with { s => s.lines.push(Line { session: h.session.clone(), end: move c }) }
+        return
+    }
+    if h.peer.id == app.me.id && app.settings.provider {
+        std.sys.Stdio.eprintln("[hub] a provider came with the id of this machine, so it stays out: ${h.peer.name}")
+        c.close()
+        return
+    }
+    let fresh = app.pool.with { s =>
+        let next = h.peer.clone()
+        if s.peers.get_view(h.peer.id) is .Some(p) { next.running = p.running; next.containers = p.containers.clone() }
+        let new = !s.peers.contains(h.peer.id)
+        s.peers.put(h.peer.id.clone(), next)
+        s.controls.push(Line { session: h.session.clone(), end: move c })
+        new
+    }
+    save_peer(h.peer)
+    print("[hub] provider ${h.peer.name} (${h.peer.id}) is ${if fresh { "new" } else { "back" }}: ${h.peer.cpus} CPUs, ${h.peer.runtime}")
+    app.changed()
+}
+
+fn save_peer(p: Peer) needs { sbox.Data, std.sys.Stdio } {
+    keep([
+        sbox.Step { sql: "INSERT OR IGNORE INTO providers (id, name, cpus, memory, runtime, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)", params: [t(p.id), t(p.name), n(p.cpus), n(p.memory), t(p.runtime), t(p.seen), t(p.seen)] },
+        sbox.Step { sql: "UPDATE providers SET name = ?, cpus = ?, memory = ?, runtime = ?, last_seen = ? WHERE id = ?", params: [t(p.name), n(p.cpus), n(p.memory), t(p.runtime), t(p.seen), t(p.id)] },
+    ], "the provider ${p.name}")
+}
+
+fn save_placed(app: App, peer: str) needs { sbox.Data, std.sys.Stdio } {
+    let active = active_id(app) ?? ""
+    let steps: Vec<sbox.Step> = [sbox.Step { sql: "DELETE FROM placements WHERE provider_id = ?", params: [t(peer)] }]
+    let mine = app.pool.with { s => [(k.clone(), v.doc.encode()) for (k, v) in s.placed.entries() if v.peer == peer] }
+    for (id, doc) in mine { steps.push(sbox.Step { sql: "INSERT INTO placements (sandbox_id, provider_id, doc, active) VALUES (?, ?, ?, ?)", params: [t(id), t(peer), t(doc), yes(active == id)] }) }
+    keep(steps, "the sandboxes of a provider")
+}
+
+pub fn load_pool() -> Pool needs { sbox.Data, std.sys.Stdio } {
+    let s = Pool { peers: Map.new(), placed: Map.new(), gone: Map.new(), controls: [], lines: [] }
+    for r in table_rows("SELECT id, name, cpus, memory, runtime, last_seen FROM providers") {
+        s.peers.put(sbox.cell(r[0]), Peer { id: sbox.cell(r[0]), name: sbox.cell(r[1]), cpus: whole(r[2]), memory: whole(r[3]), runtime: sbox.cell(r[4]), seen: sbox.cell(r[5]) })
+    }
+    for r in table_rows("SELECT sandbox_id, provider_id, doc FROM placements") {
+        s.placed.put(sbox.cell(r[0]), Placed { peer: sbox.cell(r[1]), doc: json_or_none(r[2]) ?? .Null, at: 0 })
+    }
+    s
+}
+
+pub fn keep_pool(app: App) needs { Sys, sbox.Data } {
+    let n: u64 = 0
+    while true {
+        pause(100)
+        n += 1
+        let news = app.pool.with { s => s.hear(now_ms()) }
+        for (session, text) in news.said { take_report(app, session, text) }
+        for id in news.lost {
+            let gone: Option<Peer> = app.pool.with { s => s.peers.get_cloned(id) }
+            if gone is .Some(p) { save_peer(p); std.sys.Stdio.eprintln("[hub] provider ${p.name} (${p.id}) is gone") }
+            app.changed()
+        }
+        if n % 50 == 0 { app.pool.with { s => s.sweep(now_ms()) } }
+    }
+}
+
+fn Pool.hear(mut s: Pool, now: u64) -> News needs { Sys } {
+    let news = News { said: [], lost: [] }
+    let i: u64 = 0
+    while i < s.controls.len() {
+        let session = s.controls[i].session.clone()
+        let full = false
+        let spoke = false
+        let _ = s.controls[i].end.pull()
+        while true {
+            let .Some(text) = s.controls[i].end.line() else { break }
+            spoke = true
+            news.said.push((session.clone(), text))
+            s.controls[i].end.tx.push_str("{\"ok\":true}\n")
+        }
+        if s.controls[i].end.rx.len() >= ROOM { full = true }
+        let _ = s.controls[i].end.push()
+        let id = s.id_of(session)
+        let heard = match s.peers.get_view(id) { .Some(p) => p.heard, .None => 0 }
+        let silent = !spoke && now > heard + SILENT_MS
+        if !(id.is_empty() || full || silent || s.controls[i].end.ended || s.controls[i].end.dead) { i += 1; continue }
+        let out: Option<Line> = try s.controls.remove(i)
+        match move out { .Some(l) => Line.close(move l), .None => {} }
+        if id.is_empty() { continue }
+        let at = now_iso()
+        if s.peers.index_of_opt(id) is .Some(k) { s.peers.with_value_mut(k, { p => { p.session = ""; p.seen = at.clone() } }) }
+        news.lost.push(id)
+    }
+    news
+}
+
+fn Pool.sweep(mut s: Pool, now: u64) needs { std.sys.Net } {
+    s.gone.retain { _, at => now < at + GONE_MS }
+    let i: u64 = 0
+    while i < s.lines.len() {
+        let _ = s.lines[i].end.pull()
+        s.lines[i].end.rx.clear()
+        if !s.lines[i].end.ended && !s.lines[i].end.dead && !s.id_of(s.lines[i].session).is_empty() { i += 1; continue }
+        let out: Option<Line> = try s.lines.remove(i)
+        match move out { .Some(l) => Line.close(move l), .None => {} }
+    }
+}
+
+fn take_report(app: App, session: str, text: str) needs { Sys, sbox.Data } {
+    let id = app.pool.with { s => s.id_of(session) }
+    if id.is_empty() { return }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(doc) = parsed else { return }
+    let now = now_ms()
+    change_peer(app, id, { p => {
+        p.heard = now
+        if field_u64(doc, "free") is .Some(x) { p.free = x }
+        if field_u64(doc, "running") is .Some(x) { p.running = x }
+        if doc.get_view("containers") is .Some(x) { p.containers = items_of(x) }
+    } })
+    let .Some(list) = doc.get_view("sandboxes") else { return }
+    let told: Vec<(str, std.json.Value)> = []
+    for x in items_of(list) {
+        let box = field_str(x, "id") ?? ""
+        if is_id(box) && record_of(app, box) is .None { told.push((box, x.clone())) }
+    }
+    let moved = app.pool.with { s =>
+        let changed = false
+        for (box, x) in told {
+            if s.gone.contains(box) { continue }
+            let was: Option<Placed> = s.placed.get_cloned(box)
+            let at = now
+            if was is .Some(w) {
+                if w.peer != id || w.doc.encode() == x.encode() { continue }
+                at = w.at
+            }
+            s.placed.put(box.clone(), Placed { peer: id.clone(), doc: x.clone(), at })
+            changed = true
+        }
+        let stale = [k.clone() for (k, w) in s.placed.entries() if w.peer == id && now > w.at + SETTLE_MS && !told.any({ x => x.0 == k })]
+        for k in stale { let _ = s.placed.remove(k); changed = true }
+        changed
+    }
+    if moved { drop_lost_active(app); save_placed(app, id) }
+    app.changed()
+}
+
+fn drop_lost_active(app: App) needs { Sys, sbox.Data } {
+    let .Some(id) = active_id(app) else { return }
+    if record_of(app, id) is .Some(_) || app.pool.with({ s => s.placed.contains(id) }) { return }
+    app.store.with { st => { st.active = .None; st.save_active() } }
+}
+
+pub fn placed_doc(app: App, id: str) -> Option<std.json.Value> {
+    let found: Option<Placed> = app.pool.with { s => s.placed.get_cloned(id) }
+    let .Some(x) = found else { return .None }
+    .Some(from_far(app, x.doc, x.peer))
+}
+
+pub fn placed_docs(app: App) -> Vec<std.json.Value> {
+    let all = app.pool.with { s => [(v.peer.clone(), v.doc.clone()) for v in s.placed.values_view()] }
+    [from_far(app, x.1, x.0) for x in all]
+}
+
+pub fn placed_count(app: App) -> u64 { app.pool.with { s => s.placed.len() } }
+pub fn is_placed(app: App, id: str) -> bool { app.pool.with { s => s.placed.contains(id) } }
+
+fn slim_doc(doc: std.json.Value) -> std.json.Value { jo([(k.clone(), v.clone()) for (k, v) in pairs_of(doc) if k != "token" && k != "transitions" && k != "cpus" && k != "memory" && k != "updatedAt"]) }
+
+fn refresh_placed(app: App, id: str, peer: str, doc: std.json.Value) needs { Sys, sbox.Data } {
+    let slim = slim_doc(doc)
+    let moved = app.pool.with { s =>
+        let was: Option<Placed> = s.placed.get_cloned(id)
+        match was {
+            .Some(w) => if w.peer == peer && w.doc.encode() != slim.encode() { s.placed.put(id.clone(), Placed { peer: peer.clone(), doc: slim.clone(), at: w.at }); true } else { false }
+            .None => false
+        }
+    }
+    if moved { save_placed(app, peer); app.changed() }
+}
+
+fn note_placed(app: App, id: str, peer: str, doc: std.json.Value) needs { Sys, sbox.Data } {
+    let now = now_ms()
+    let slim = slim_doc(doc)
+    if app.pool.with({ s => match s.placed.get_view(id) { .Some(w) => w.peer != peer, .None => false } }) { return }
+    app.pool.with { s => {
+        let _ = s.placed.put(id.clone(), Placed { peer: peer.clone(), doc: slim.clone(), at: now })
+        if s.peers.index_of_opt(peer) is .Some(k) { s.peers.with_value_mut(k, { p => { p.running += 1 } }) }
+    } }
+    save_placed(app, peer)
+    app.changed()
+}
+
+fn forget_placed(app: App, id: str, peer: str) needs { Sys, sbox.Data } {
+    let now = now_ms()
+    app.pool.with { s => { let _ = s.placed.remove(id); let _ = s.gone.put(id.clone(), now) } }
+    drop_lost_active(app)
+    save_placed(app, peer)
+    app.changed()
+}
+
+pub fn from_far(app: App, doc: std.json.Value, peer: str) -> std.json.Value {
+    let online = !session_of(app, peer).is_empty()
+    let name = name_of(app, peer)
+    let active = active_id(app) ?? ""
+    let id = field_str(doc, "id") ?? ""
+    let out: Vec<(str, std.json.Value)> = []
+    for (k, v) in pairs_of(doc) {
+        if k == "provider" { continue }
+        if k == "mcpPort" || k == "quicPort" || k == "execPort" || k == "mcpUrl" || k == "execUrl" || k == "mcpHost" { out.push((k.clone(), .Null)); continue }
+        if k == "active" { out.push((k.clone(), jb(active == id))); continue }
+        if !online && k == "state" { out.push((k.clone(), js("offline"))); continue }
+        if !online && k == "ready" { out.push((k.clone(), jb(false))); continue }
+        if !online && k == "error" { out.push((k.clone(), jo([("code", js("provider_offline")), ("message", js("The provider $name is offline."))]))); continue }
+        out.push((k.clone(), v.clone()))
+    }
+    out.push(("provider", provider_tag(peer, name, online, false)))
+    jo(out)
+}
+
+pub fn provider_tag(id: str, name: str, online: bool, local: bool) -> std.json.Value { jo([("id", js(id)), ("name", js(name)), ("online", jb(online)), ("local", jb(local))]) }
+
+pub fn far_containers(app: App) -> Vec<std.json.Value> {
+    let (all, owners) = app.pool.with { s => ([(p.id.clone(), p.containers.clone()) for p in s.peers.values_view() if p.online()], [(k.clone(), v.peer.clone()) for (k, v) in s.placed.entries()]) }
+    let out: Vec<std.json.Value> = []
+    let seen: Vec<str> = []
+    for (id, list) in all {
+        for c in list {
+            let box = field_str(c, "id") ?? ""
+            if seen.contains(box) || owners.any({ o => o.0 == box && o.1 != id }) || (app.settings.provider && record_of(app, box) is .Some(_)) { continue }
+            seen.push(box)
+            out.push(from_far(app, c, id))
+        }
+    }
+    out
+}
+
+pub fn home_of(app: App, id: str) -> Home {
+    if app.settings.provider && record_of(app, id) is .Some(_) { return .Here }
+    let far = app.pool.with { s =>
+        match s.placed.get_view(id) {
+            .Some(p) => p.peer.clone()
+            .None => {
+                let at: str = ""
+                for p in s.peers.values_view() { if p.containers.any({ c => (field_str(c, "id") ?? "") == id }) { at = p.id.clone() } }
+                at
+            }
+        }
+    }
+    if !far.is_empty() { return .Far(far) }
+    if app.settings.provider { .Here } else { .Nowhere }
+}
+
+fn is_busier(a: Peer, b: Peer) -> bool {
+    let (x, y) = (a.running * b.cpus, b.running * a.cpus)
+    if x == y { a.free < b.free } else { x > y }
+}
+
+pub fn choose(app: App, wanted: Option<str>, tied: bool) -> Home needs { std.sys.Fs } fails { Refused } {
+    let all = app.pool.with { s => s.peers.values() }
+    let on: Vec<Peer> = [p.clone() for p in all if p.online()]
+    let here = app.settings.provider
+    if wanted is .Some(w) {
+        if here && (w == app.me.id || w == app.me.name) { return .Here }
+        for p in on { if p.id == w { return .Far(p.id.clone()) } }
+        for p in on { if p.name == w { return .Far(p.id.clone()) } }
+        if all.any({ p => p.id == w || p.name == w }) { fail Refused { status: 503, code: "provider_offline", message: "The provider $w is offline." } }
+        let names = [p.name.clone() for p in on]
+        if here { names.push(app.me.name.clone()) }
+        fail Refused { status: 400, code: "unknown_provider", message: "There is no provider $w. ${if names.is_empty() { "None is online." } else { "Online: ${std.text.join(names, ", ")}." }}" }
+    }
+    if on.is_empty() { if here { return .Here }; fail Refused { status: 503, code: "no_provider", message: "No provider is online." } }
+    if tied {
+        if here { return .Here }
+        if on.len() > 1 { fail Refused { status: 400, code: "provider_needed", message: "Volumes and devices belong to one machine, so name its provider. Online: ${std.text.join([p.name.clone() for p in on], ", ")}." } }
+    }
+    let best = on[0].clone()
+    for p in on { if is_busier(best, p) { best = p.clone() } }
+    if here {
+        let own = Peer { id: "", name: "", cpus: app.me.cpus, free: free_memory(), running: live_here(app) }
+        if !is_busier(own, best) { return .Here }
+    }
+    .Far(best.id)
+}
+
+fn spare(app: App, session: str) -> Option<End> needs { Sys } {
+    let until = now_ms() + LINE_MS
+    while !session.is_empty() && now_ms() < until {
+        let got: Option<Line> = app.pool.with { s =>
+            let at = s.lines.len()
+            for i in 0..s.lines.len() { if s.lines[i].session == session { at = i } }
+            let line: Option<Line> = try s.lines.remove(at)
+            line
+        }
+        match move got {
+            .Some(l) => {
+                let Line { session: _, end: e } = move l
+                let _ = e.pull()
+                e.rx.clear()
+                if !e.ended && !e.dead { return .Some(move e) }
+                e.close()
+            }
+            .None => { if !is_current(app, session) { return .None }; pause(10) }
+        }
+    }
+    .None
+}
+
+fn await_line(app: App, mut p: std.sys.Poller, mut e: End, session: str) -> Option<str> needs { Sys } {
+    let until = now_ms() + ASK_MS
+    while now_ms() < until {
+        if e.line() is .Some(t) { return .Some(t) }
+        if e.ended || e.dead || !is_current(app, session) { return .None }
+        let _ = e.await_input(mut p, after_ms(1000))
+    }
+    .None
+}
+
+fn converse(app: App, mut p: std.sys.Poller, mut e: End, session: str, order: str, body: Vec<u8>) -> Option<Response> needs { Sys } {
+    e.tx.push_str(order)
+    e.tx.push_str("\n")
+    e.tx.push_bytes(body)
+    if !e.finish(mut p, after_ms(HEAD_MS)) { return .None }
+    let .Some(text) = await_line(app, mut p, mut e, session) else { return .None }
+    let doc: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(head) = doc else { return .None }
+    let .Some(status) = field_u64(head, "status") else { return .None }
+    let .Some(data) = e.take(mut p, field_u64(head, "size") ?? 0, after_ms(HEAD_MS)) else { return .None }
+    .Some(Response { status, content_type: field_str(head, "type") ?? "application/json", body: data, headers: pairs_from(copy_of(head, "headers")) })
+}
+
+fn speaks_text(fun: str) -> bool { fun == "box.container" || fun == "box.container_create" || fun == "box.container_delete" || fun == "box.viewer" || fun == "box.picture" || fun == "box.open" || fun == "box.thumb" || fun == "box.snapshot" }
+
+pub fn no(fun: str, status: u64, code: str, message: str) -> Response { if speaks_text(fun) { refuse(status, message) } else { deny_with(status, code, message, .None) } }
+
+pub fn ask(app: App, peer: str, fun: str, req: Request) -> Response needs { Sys } {
+    let session = session_of(app, peer)
+    let name = name_of(app, peer)
+    if session.is_empty() { return no(fun, 503, "provider_offline", "The provider $name is offline.") }
+    let base: str = ""
+    if fun == "box.viewer" || fun == "box.open" {
+        let .Some(b) = viewer_base(app, req.param("origin") ?? "") else { return refuse(503, "config.yaml has no viewer.host and viewer.port") }
+        base = b
+    }
+    let order = jo([("do", js("call")), ("fun", js(fun)), ("holes", pairs_json(req.holes)), ("query", pairs_json(req.query.entries())), ("headers", pairs_json(req.headers)), ("base", js(base)), ("size", jn(req.body.len()))]).encode()
+    let got: Option<Response> = .None
+    match move spare(app, session) {
+        .None => return no(fun, 503, "provider_busy", "The provider $name has no free connection.")
+        .Some(e) => match move (try std.sys.Poll.open()) {
+            .Err(_) => e.close()
+            .Ok(p) => {
+                if (try e.join(mut p, 1)) is .Ok(_) { got = converse(app, mut p, mut e, session, order, req.body) }
+                e.leave(mut p)
+                let _ = try std.sys.Poll.close(mut p)
+                if got is .Some(_) { app.pool.with { s => s.lines.push(Line { session: session.clone(), end: move e }) } } else { e.close() }
+            }
+        }
+    }
+    got ?? no(fun, 502, "provider_lost", "The connection to the provider $name broke. What it was asked to do may still have happened.")
+}
+
+pub fn pass_view(app: App, mut p: std.sys.Poller, mut c: End, peer: str, h: ViewHead) needs { Sys } {
+    let session = session_of(app, peer)
+    match move spare(app, session) {
+        .None => say(mut p, mut c, "503 Service Unavailable", "the provider of this sandbox is offline or busy\n")
+        .Some(up) => {
+            if (try up.join(mut p, 2)) is .Ok(_) {
+                up.tx.push_str(jo([("do", js("view")), ("method", js(h.method)), ("target", js(h.target)), ("headers", pairs_json(h.headers)), ("ancestors", strs(app.settings.viewer_ancestors()))]).encode())
+                up.tx.push_str("\n")
+                c.arm(mut p, 1, false)
+                let deadline = after_ms(HEAD_MS)
+                let taken = false
+                while !taken { taken = up.line() is .Some(_); if !taken && !upstream_more(mut p, mut up, deadline) { break } }
+                if taken { relay(mut p, mut c, mut up, false) } else { say(mut p, mut c, "502 Bad Gateway", "the provider of this sandbox does not answer\n") }
+            }
+            up.close()
+        }
+    }
+}
+
+pub fn providers_json(app: App) -> std.json.Value needs { std.sys.Fs } {
+    let (all, counts) = app.pool.with { s => (s.peers.values(), [v.peer.clone() for v in s.placed.values_view()]) }
+    let out: Vec<std.json.Value> = []
+    if app.settings.provider {
+        let boxes = app.store.with { st => st.records.len() }
+        out.push(peer_json(Peer { id: app.me.id.clone(), name: app.me.name.clone(), session: "here", cpus: app.me.cpus, memory: app.me.memory, free: free_memory(), running: live_here(app), runtime: runtime_name(app), binds: true }, boxes, true))
+    }
+    all.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for p in all { let mine = [c.clone() for c in counts if c == p.id]; out.push(peer_json(p, mine.len(), false)) }
+    ja(out)
+}
+
+pub fn runtime_name(app: App) -> str { match app.runtime { .Some(r) => r.bin.clone(), .None => "" } }
+
+fn peer_json(p: Peer, boxes: u64, local: bool) -> std.json.Value {
+    let on = p.online()
+    jo([
+        ("id", js(p.id)), ("name", js(p.name)), ("local", jb(local)), ("online", jb(on)), ("cpus", jn(p.cpus)), ("memory", jn(p.memory)), ("free", if on { jn(p.free) } else { .Null }), ("running", jn(if on { p.running } else { 0 })),
+        ("sandboxes", jn(boxes)), ("runtime", js(p.runtime)), ("binds", if on { jb(p.binds) } else { .Null }), ("lastSeen", if local || on { .Null } else { js(p.seen) }),
+    ])
+}
+
+pub fn forget_provider(app: App, id: str) -> Response needs { Sys, sbox.Data } {
+    let known: Option<Peer> = app.pool.with { s => s.peers.get_cloned(id) }
+    let .Some(peer) = known else { return deny_with(404, "not_found", "There is no provider $id.", .None) }
+    if peer.online() { return deny_with(409, "provider_online", "The provider is online. Stop it first.", .None) }
+    app.pool.with { s => { let _ = s.peers.remove(id); s.placed.retain { _, v => v.peer != id } } }
+    drop_lost_active(app)
+    keep([sbox.Step { sql: "DELETE FROM placements WHERE provider_id = ?", params: [t(id)] }, sbox.Step { sql: "DELETE FROM providers WHERE id = ?", params: [t(id)] }], "the provider")
+    app.changed()
+    okay(jo([("id", js(id)), ("forgotten", jb(true))]))
+}

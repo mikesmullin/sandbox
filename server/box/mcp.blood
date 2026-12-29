@@ -1,6 +1,6 @@
 namespace sbox.box
 
-const TOOLS: str = r#"[{"name":"sandbox_create","description":"Create and boot a sandbox, then make it the active one. Blocks until it is ready (a headless sandbox takes ~1s, a headed one ~30s). Returns its id.","inputSchema":{"type":"object","properties":{"image":{"type":"string","enum":["headed","headless"],"description":"headless = shell only (fast, small). headed = full desktop you can screenshot. Default headed."},"mounts":{"type":"array","description":"Host directories to expose inside the sandbox. This is the ONLY way the sandbox can see the host filesystem.","items":{"type":"object","properties":{"path":{"type":"string","description":"Absolute host path"},"target":{"type":"string","description":"Absolute path inside the sandbox (default: same as path)"},"mode":{"type":"string","enum":["ro","rw"],"description":"Default ro"}},"required":["path"]}},"network":{"type":"boolean","description":"Container network connectivity. Only true is supported today (false would also cut the published ports the sandbox is driven through)."},"repos":{"type":"array","description":"Git repositories to clone into /home/desktop/repos at boot.","items":{"type":"object","properties":{"url":{"type":"string"},"ref":{"type":"string","description":"Branch or tag"}},"required":["url"]}}}}},{"name":"sandbox_list","description":"List every sandbox: id, image kind, state, mounts, and which one is active.","inputSchema":{"type":"object","properties":{}}},{"name":"sandbox_use","description":"Make a sandbox the active one. read/write/bash/screenshot act on the active sandbox.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},{"name":"sandbox_destroy","description":"Stop and delete a sandbox. Named volumes persist; host mount paths are never touched.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"sandbox_screenshot","description":"Capture the sandbox desktop as a PNG image. Headed sandboxes only.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"read","description":"Read a file inside the active sandbox. Text comes back as text; images come back as a picture the model can see (downscaled when large).","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}},{"name":"write","description":"Write a file inside the active sandbox, creating parent directories as needed.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}},{"name":"bash","description":"Run a shell command inside the active sandbox. Returns combined stdout and stderr.","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"Seconds."},"cwd":{"type":"string"}},"required":["command"]}}]"#
+const TOOLS: str = r#"[{"name":"sandbox_create","description":"Create and boot a sandbox, then make it the active one. Blocks until it is ready (a headless sandbox takes ~1s, a headed one ~30s). Returns its id.","inputSchema":{"type":"object","properties":{"provider":{"type":"string","description":"The name of the machine that runs it. Leave it out, and the hub picks one. Needed for mounts of another machine than the hub."},"image":{"type":"string","enum":["headed","headless"],"description":"headless = shell only (fast, small). headed = full desktop you can screenshot. Default headed."},"mounts":{"type":"array","description":"Host directories to expose inside the sandbox. This is the ONLY way the sandbox can see the host filesystem.","items":{"type":"object","properties":{"path":{"type":"string","description":"Absolute host path"},"target":{"type":"string","description":"Absolute path inside the sandbox (default: same as path)"},"mode":{"type":"string","enum":["ro","rw"],"description":"Default ro"}},"required":["path"]}},"network":{"type":"boolean","description":"Container network connectivity. Only true is supported today (false would also cut the published ports the sandbox is driven through)."},"repos":{"type":"array","description":"Git repositories to clone into /home/desktop/repos at boot.","items":{"type":"object","properties":{"url":{"type":"string"},"ref":{"type":"string","description":"Branch or tag"}},"required":["url"]}}}}},{"name":"sandbox_list","description":"List every sandbox: id, image kind, state, mounts, the provider that runs it, and which one is active.","inputSchema":{"type":"object","properties":{}}},{"name":"sandbox_use","description":"Make a sandbox the active one. read/write/bash/screenshot act on the active sandbox.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},{"name":"sandbox_destroy","description":"Stop and delete a sandbox. Named volumes persist; host mount paths are never touched.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"sandbox_screenshot","description":"Capture the sandbox desktop as a PNG image. Headed sandboxes only.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"read","description":"Read a file inside the active sandbox. Text comes back as text; images come back as a picture the model can see (downscaled when large).","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}},{"name":"write","description":"Write a file inside the active sandbox, creating parent directories as needed.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}},{"name":"bash","description":"Run a shell command inside the active sandbox. Returns combined stdout and stderr.","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"Seconds."},"cwd":{"type":"string"}},"required":["command"]}}]"#
 
 const INSTRUCTIONS: str = "A pool of sandboxes (isolated containers) and the hands to work inside one.\n\nCreate or pick a sandbox first: `sandbox_create` builds and boots one and makes it active; `sandbox_use` points at an existing one. `read`, `write` and `bash` then act INSIDE that active sandbox, never on the host. `image: \"headless\"` is a fast shell-only sandbox; `image: \"headed\"` adds a desktop you can screenshot."
 
@@ -72,7 +72,10 @@ fn call_tool(app: App, name: str, args: std.json.Value) -> std.json.Value needs 
         }
         "sandbox_destroy" => {
             let id = resolve_id(app, args)?
-            let volumes = destroy(app, id) catch { e => fail ToolError.Tool(e.why.clone()) }
+            let volumes = match home_of(app, id) {
+                .Far(peer) => copy_of(far_call(app, peer, "box.sandbox_delete", id, .Null)?, "volumes")
+                _ => destroy(app, id) catch { e => fail ToolError.Tool(e.why.clone()) }
+            }
             said("Sandbox $id destroyed.", jo([("id", js(id)), ("state", js("deleted")), ("volumes", volumes)]))
         }
         "sandbox_screenshot" => sandbox_screenshot(app, args)?
@@ -97,8 +100,58 @@ fn create_payload(args: std.json.Value) -> std.json.Value fails { ToolError } {
     jo(out)
 }
 
+fn far_call(app: App, peer: str, fun: str, id: str, body: std.json.Value) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
+    let res = far(app, peer, fun, Request { holes: [("id", id.clone())], query: std.OrderedMap.new(), headers: [], body: if body.is_null() { [] } else { bytes_of(body.encode()) } })
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(res.body)
+    let doc = parsed ?? .Null
+    if res.status >= 300 {
+        let e = copy_of(doc, "error")
+        fail ToolError.Tool(field_str(e, "message") ?? (e.as_str() ?? "The provider answered ${res.status}."))
+    }
+    doc
+}
+
+fn far_tool(app: App, peer: str, id: str, fun: str, name: str, args: std.json.Value) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
+    copy_of(far_call(app, peer, fun, id, jo([("method", js("tools/call")), ("params", jo([("name", js(name)), ("arguments", args.clone())]))]))?, "result")
+}
+
+fn create_far(app: App, peer: str, payload: std.json.Value) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
+    let res = far_create(app, peer, "box.sandbox_create", Request { holes: [], query: std.OrderedMap.new(), headers: [], body: bytes_of(payload.encode()) })
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(res.body)
+    let doc = parsed ?? .Null
+    if res.status >= 300 {
+        let e = copy_of(doc, "error")
+        let list = [x.as_str() ?? "" for x in elems(copy_of(e, "details"), "errors")]
+        let why = if list.is_empty() { field_str(e, "message") ?? "The provider answered ${res.status}." } else { std.text.join(list, "; ") }
+        if res.status == 400 { fail invalid(why) }
+        fail ToolError.Tool(why)
+    }
+    let id = field_str(doc, "id") ?? ""
+    let limit = create_ms(app)
+    let until = now_ms() + limit
+    while !is_settled(field_str(doc, "state") ?? "") {
+        if now_ms() >= until { fail still_booting(id, limit) }
+        pause(POLL_MS)
+        doc = far_call(app, peer, "box.sandbox", id, .Null)?
+    }
+    let state = field_str(doc, "state") ?? ""
+    if state != "ready" { fail not_ready(id, state, copy_of(doc, "error")) }
+    let _ = try set_active(app, id)
+    said("Sandbox $id is ready (${field_str(doc, "kind") ?? ""}) on ${name_of(app, peer)} and is now the active sandbox.", doc)
+}
+
+fn is_settled(state: str) -> bool { state == "ready" || state == "error" || state == "stopped" || state == "offline" }
+fn still_booting(id: str, limit: u64) -> ToolError { ToolError.Tool("Sandbox $id was still booting after ${limit / 1000}s. It still exists — poll it with sandbox_list, or remove it with sandbox_destroy.") }
+fn not_ready(id: str, state: str, error: std.json.Value) -> ToolError {
+    let why = match field_str(error, "message") { .Some(m) => ": $m", .None => "" }
+    ToolError.Tool("Sandbox $id did not become ready (state: $state)$why. It still exists — inspect it with sandbox_list or remove it with sandbox_destroy.")
+}
+
 fn sandbox_create(app: App, args: std.json.Value) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
     let payload = create_payload(args)?
+    let wanted: Option<str> = if present(args, "provider") is .Some(w) { .Some(w.as_str() ?? "") } else { .None }
+    let home = choose(app, wanted, is_tied(payload)) catch { e => { if e.status == 400 { fail invalid(e.message) }; fail ToolError.Tool(e.message.clone()) } }
+    if home is .Far(peer) { return create_far(app, peer, payload)? }
     let input = validate_create(app.settings, payload) catch {
         e => {
             let list = [x.as_str() ?? "" for x in elems(e.details, "errors")]
@@ -108,13 +161,8 @@ fn sandbox_create(app: App, args: std.json.Value) -> std.json.Value needs { Sys,
     let made = start_create(app, input) catch { e => fail ToolError.Tool(e.why.clone()) }
     let id = made.id.clone()
     let limit = create_ms(app)
-    let .Some(r) = wait_until_settled(app, id, limit) else {
-        fail ToolError.Tool("Sandbox $id was still booting after ${limit / 1000}s. It still exists — poll it with sandbox_list, or remove it with sandbox_destroy.")
-    }
-    if r.state != "ready" {
-        let why = match field_str(r.error, "message") { .Some(m) => ": $m", .None => "" }
-        fail ToolError.Tool("Sandbox $id did not become ready (state: ${r.state})$why. It still exists — inspect it with sandbox_list or remove it with sandbox_destroy.")
-    }
+    let .Some(r) = wait_until_settled(app, id, limit) else { fail still_booting(id, limit) }
+    if r.state != "ready" { fail not_ready(id, r.state, r.error) }
     let _ = try set_active(app, id)
     said("Sandbox $id is ready (${input.kind.name()}) and is now the active sandbox.", detail(app, r))
 }
@@ -122,9 +170,17 @@ fn sandbox_create(app: App, args: std.json.Value) -> std.json.Value needs { Sys,
 fn sandbox_list(app: App) -> std.json.Value needs { Sys, sbox.Data } {
     let active = active_id(app)
     let on = (active ?? "").clone()
-    let records = list_records(app)
-    let lines = ["${if r.id == on { "* " } else { "  " }}${r.id}  ${r.kind.name()}  ${r.state}" for r in records]
-    let items = [list_item_active(r, r.id == on) for r in records]
+    let all = all_sandboxes(app)
+    let several = app.pool.with { s => !s.peers.is_empty() }
+    let lines: Vec<str> = []
+    let items: Vec<std.json.Value> = []
+    for x in all {
+        let id = field_str(x, "id") ?? ""
+        lines.push("${if id == on { "* " } else { "  " }}$id  ${field_str(x, "kind") ?? ""}  ${field_str(x, "state") ?? ""}${if several { "  ${field_str(copy_of(x, "provider"), "name") ?? ""}" } else { "" }}")
+        let pairs = pairs_of(x)
+        pairs.push(("active", jb(id == on)))
+        items.push(jo(pairs))
+    }
     said(
         if lines.is_empty() { "No sandboxes. Create one with sandbox_create." } else { std.text.join(lines, "\n") },
         jo([("sandboxes", ja(items)), ("activeId", if active is .None { .Null } else { js(on) })]),
@@ -136,16 +192,30 @@ fn record_for(app: App, id: str) -> Record fails { ToolError } {
     r
 }
 
-fn sandbox_screenshot(app: App, args: std.json.Value) -> std.json.Value needs { Sys } fails { ToolError } {
-    let id = resolve_id(app, args)?
-    let r = record_for(app, id)?
-    if !r.kind.has_desktop() { fail ToolError.Tool("Sandbox $id is a '${r.kind.name()}' sandbox: it has no desktop to capture. Create one with image: \"headed\" if you need a screen.") }
-    let png = capture_screen(app, r) catch { e => fail ToolError.Tool(e.why.clone()) }
-    jo([("content", ja([jo([("type", js("image")), ("data", js(png)), ("mimeType", js("image/png"))])])), ("isError", jb(false))])
+fn far_screenshot(app: App, peer: str, id: str) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
+    if (field_str(placed_doc(app, id) ?? .Null, "kind") ?? "") != "headed" { fail no_desktop(id, "headless") }
+    let got = far_tool(app, peer, id, "box.gui_rpc", "get_desktop_state", jo([("max_image_dimension", jn(1600))]))?
+    for b in elems(got, "content") {
+        if (field_str(b, "type") ?? "") == "image" { if field_str(b, "data") is .Some(d) { return picture(d) } }
+    }
+    fail ToolError.Tool("spacesd screenshot returned no image block")
 }
 
-fn guest_tool(app: App, name: str, args: std.json.Value) -> std.json.Value needs { Sys } fails { ToolError } {
+fn picture(png: str) -> std.json.Value { jo([("content", ja([jo([("type", js("image")), ("data", js(png)), ("mimeType", js("image/png"))])])), ("isError", jb(false))]) }
+fn no_desktop(id: str, kind: str) -> ToolError { ToolError.Tool("Sandbox $id is a '$kind' sandbox: it has no desktop to capture. Create one with image: \"headed\" if you need a screen.") }
+
+fn sandbox_screenshot(app: App, args: std.json.Value) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
+    let id = resolve_id(app, args)?
+    if home_of(app, id) is .Far(peer) { return far_screenshot(app, peer, id)? }
+    let r = record_for(app, id)?
+    if !r.kind.has_desktop() { fail no_desktop(id, r.kind.name()) }
+    let png = capture_screen(app, r) catch { e => fail ToolError.Tool(e.why.clone()) }
+    picture(png)
+}
+
+fn guest_tool(app: App, name: str, args: std.json.Value) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
     let .Some(id) = active_id(app) else { fail ToolError.Tool("No active sandbox. Create one with sandbox_create, or pick one with sandbox_use.") }
+    if home_of(app, id) is .Far(peer) { return far_tool(app, peer, id, "box.exec_rpc", name, args)? }
     let r = record_for(app, id)?
     if r.state != "ready" { fail ToolError.Tool("Sandbox $id is not ready (state: ${r.state}).") }
     call_guest(app, r, name, args, .Exec) catch { e => fail ToolError.Tool(e.why.clone()) }

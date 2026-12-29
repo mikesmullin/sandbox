@@ -1,6 +1,6 @@
 namespace sbox.box
 
-pub bundle Sys = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.SystemStdio, std.sys.Random.Live }
+pub bundle Sys = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.SystemStdio, std.sys.Random.Live, std.sys.TlsRoots.Live }
 
 pub struct App {
     settings: Settings
@@ -13,15 +13,20 @@ pub struct App {
     jobs: std.sync.Channel<str>
     screens: Mutex<Screens>
     feed_jobs: std.sync.Channel<FeedJob>
+    me: Machine
+    pool: Mutex<Pool>
+    tie: Mutex<Tie>
 }
 
 pub struct Pulses { sandboxes: u64 = 0, journal: u64 = 0, leaving: bool = false }
 
 pub fn App.open(move settings: Settings, fresh: bool) -> App needs { Sys, sbox.Data } {
-    let runtime = find_runtime(settings)
+    let runtime: Option<Runtime> = if settings.provider { find_runtime(settings) } else { .None }
+    let me = this_machine(settings)
+    let pool = load_pool()
     let token = lan_token(settings)
     let secret = token_secret(settings)
-    if fresh { import_records(state_file(settings)) }
+    if fresh && settings.hub && settings.provider { import_records(state_file(settings)) }
     let store = load_store()
     App {
         settings: move settings
@@ -34,17 +39,22 @@ pub fn App.open(move settings: Settings, fresh: bool) -> App needs { Sys, sbox.D
         jobs: std.sync.Channel.new(0)
         screens: Mutex.new(Screens.new())
         feed_jobs: std.sync.Channel.new(0)
+        me: move me
+        pool: Mutex.new(move pool)
+        tie: Mutex.new(Tie {})
     }
 }
 
-pub fn App.close(move a: App) {
-    let App { settings: _, runtime: _, token: _, secret: _, known_good, pulses, store, jobs, screens, feed_jobs } = move a
+pub fn App.close(move a: App) needs { std.sys.Net } {
+    let App { settings: _, runtime: _, token: _, secret: _, known_good, pulses, store, jobs, screens, feed_jobs, me: _, pool, tie } = move a
     let _ = Mutex.into_inner(move known_good)
     let _ = Mutex.into_inner(move pulses)
     let _ = Mutex.into_inner(move store)
     std.sync.Channel.release(move jobs)
     Screens.close(Mutex.into_inner(move screens))
     std.sync.Channel.release(move feed_jobs)
+    Pool.close(Mutex.into_inner(move pool))
+    let _ = Mutex.into_inner(move tie)
 }
 
 pub fn present(v: std.json.Value, key: str) -> Option<view std.json.Value> from { v } {

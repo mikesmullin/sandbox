@@ -149,15 +149,15 @@ pub fn viewer_base(app: App, origin: str) -> Option<str> {
     .Some(if origin_is_local(origin) { "http://127.0.0.1:$port" } else { "https://$host:$port" })
 }
 
-pub fn mint_viewer_url(app: App, id: str, origin: str) -> str needs { Sys } fails { Fault } {
+pub fn mint_viewer_url(app: App, id: str, origin: str, given: str) -> str needs { Sys } fails { Fault } {
     let full = viewer_path(app, id)?
     let path = full.clone()
     let tail: str = ""
     if (try std.text.split_once(full, "#")) is .Ok(p) { path = p.before.clone(); tail = "#${p.after}" }
-    let base = match viewer_base(app, origin) {
+    let base = if !given.is_empty() { given.clone() } else { match viewer_base(app, origin) {
         .Some(b) => b
         .None => match app.settings.viewer_port() { .Some(p) => "http://127.0.0.1:$p", .None => return "http://127.0.0.1:0$full" }
-    }
+    } }
     let url = "$base/s/$id$path"
     if app.settings.viewer_fps() is .Some(fps) { url.push(if path.contains("?") { "&fps=$fps" } else { "?fps=$fps" }) }
     url.push(tail)

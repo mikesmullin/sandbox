@@ -1,0 +1,60 @@
+namespace sbox
+
+const PACK_MARK: str = "SBOXPACK"
+const PACK_FOOT: u64 = 32
+
+pub fn find_home(s: sbox.box.Settings) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if is_project() { return .Some("") }
+    let pack = own_pack() ?? return .None
+    if pack.is_empty() { return .None }
+    let digest: Vec<u8> = []
+    digest.push_bytes(std.crypto.sha256(pack))
+    digest.truncate(8)
+    let base = "${s.var("XDG_CACHE_HOME") ?? "${s.var("HOME") ?? "/tmp"}/.cache"}/sbox"
+    let dir = "$base/${std.text.to_hex(digest)}"
+    if std.sys.Fs.exists("$dir/units") ?? false { return .Some(dir) }
+    let fresh = "$dir.${sbox.box.random_hex(4)}"
+    if (try unpack(pack, fresh)) is .Err(e) { std.sys.Stdio.eprintln("sbox: cannot unpack into $base: $e"); return .None }
+    if (try std.sys.Fs.rename(fresh, dir)) is .Err(_) { let _ = try std.sys.Fs.remove_tree(fresh) }
+    .Some(dir)
+}
+
+pub fn is_project() -> bool needs { std.sys.Fs } { std.sys.Fs.exists("units/tables/sandboxes.yaml") ?? false }
+
+pub fn beside(home: str, path: str) -> str { if home.is_empty() { path.clone() } else { "$home/$path" } }
+
+priv fn own_pack() -> Vec<u8> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.text.from_utf8_lossy((std.os.argv0_bytes() ?? std.bytes.Bytes.new()).view_of())
+    let fd = std.sys.Fs.open("/proc/self/exe", .Read) catch { _ => std.sys.Fs.open(path, .Read)? }
+    let got = try {
+        let size = std.sys.Fs.stat_fd(fd)?.len
+        if size < PACK_FOOT { fail sbox.box.io_fault(.Invalid, "short file") }
+        let foot = std.text.from_utf8_lossy(std.sys.Fs.read_exact_at(fd, size - PACK_FOOT, PACK_FOOT)?)
+        if !foot.starts_with(PACK_MARK) { fail sbox.box.io_fault(.NotFound, "no pack") }
+        let n: Option<u64> = try std.text.parse_u64(foot[PACK_MARK.len()..])
+        let length = n ?? 0
+        if length == 0 || length + PACK_FOOT > size { fail sbox.box.io_fault(.Invalid, "bad pack") }
+        std.sys.Fs.read_exact_at(fd, size - PACK_FOOT - length, length)?
+    }
+    std.sys.Fs.close_quiet(move fd)
+    got?
+}
+
+priv fn unpack(pack: Vec<u8>, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while at < pack.len() {
+        let end = std.bytes.find_byte(pack, at, pack.len(), '\n')
+        let line = std.text.from_utf8_lossy(pack.view_of()[at..end])
+        let cut = std.text.split_once(line, " ") catch { _ => fail sbox.box.io_fault(.Invalid, "bad pack") }
+        let n: Option<u64> = try std.text.parse_u64(cut.before)
+        let size = n ?? 0
+        let path = "$dir/${cut.after}"
+        at = end + 1
+        if at + size > pack.len() { fail sbox.box.io_fault(.Invalid, "bad pack") }
+        std.sys.Fs.make_dir_all(sbox.box.parent_dir(path))?
+        let bytes: Vec<u8> = []
+        bytes.push_bytes(pack.view_of()[at..at + size])
+        std.sys.Fs.write(path, bytes)?
+        at += size
+    }
+}

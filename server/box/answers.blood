@@ -1,33 +1,126 @@
 namespace sbox.box
 
-const FUNS: [str; 22] = [
+const FUNS: [str; 24] = [
     "box.config", "box.containers", "box.container_create", "box.container", "box.container_delete", "box.viewer", "box.picture", "box.open", "box.thumb", "box.snapshot",
     "box.health", "box.sandboxes", "box.sandbox_create", "box.sandbox", "box.sandbox_delete", "box.gui_tools", "box.gui_tool", "box.gui_rpc", "box.exec_tools", "box.exec_bash", "box.exec_rpc", "box.mcp",
+    "box.providers", "box.provider_forget",
 ]
 
 pub fn is_box_fun(name: str) -> bool { FUNS.any({ f => f == name }) }
 
 pub fn answer(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data } {
+    match fun {
+        "box.config" | "box.mcp" => here(app, fun, req)
+        "box.providers" => okay(jo([("providers", providers_json(app))]))
+        "box.provider_forget" => forget_provider(app, req.hole("id"))
+        "box.health" => okay(jo([("ok", jb(true)), ("ready", jb(true)), ("service", js("sandbox2-orchestration")), ("tracked", jn(placed_count(app) + if app.settings.provider { app.store.with { st => st.records.len() } } else { 0 }))]))
+        "box.sandboxes" => okay(jo([("sandboxes", ja(all_sandboxes(app)))]))
+        "box.containers" => all_containers(app)
+        "box.sandbox_create" | "box.container_create" => place(app, fun, req)
+        _ => match home_of(app, req.hole("id")) {
+            .Here => here(app, fun, req)
+            .Far(peer) => far(app, peer, fun, req)
+            .Nowhere => no(fun, 404, "not_found", "No such sandbox: ${req.hole("id")}")
+        }
+    }
+}
+
+pub fn all_sandboxes(app: App) -> Vec<std.json.Value> needs { Sys, sbox.Data } {
+    let own: Vec<std.json.Value> = if app.settings.provider { [list_item(app, r) for r in list_records(app)] } else { [] }
+    let rest = placed_docs(app)
+    if rest.is_empty() { return own }
+    for x in rest { own.push(x.clone()) }
+    own.sort_by { a, b => std.text.cmp(field_str(b, "createdAt") ?? "", field_str(a, "createdAt") ?? "") }
+    own
+}
+
+fn all_containers(app: App) -> Response needs { Sys } {
+    let out: Vec<std.json.Value> = []
+    if app.settings.provider {
+        match (try container_views(app)) {
+            .Ok(list) => for c in list { if !is_placed(app, field_str(c, "id") ?? "") { out.push(tagged(app, c)) } }
+            .Err(e) => return refuse(500, e.why)
+        }
+    }
+    for c in far_containers(app) { out.push(c.clone()) }
+    okay(jo([("containers", ja(out))]))
+}
+
+fn tagged(app: App, v: std.json.Value) -> std.json.Value {
+    let out = pairs_of(v)
+    out.push(("provider", provider_tag(app.me.id, app.me.name, true, true)))
+    jo(out)
+}
+
+pub fn is_tied(body: std.json.Value) -> bool { !elems(body, "volumes").is_empty() || !elems(body, "devices").is_empty() }
+
+fn place(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data } {
+    let body = jo([])
+    if !req.body.is_empty() {
+        let given = req.json() ?? .Null
+        if !given.is_object() { return here(app, fun, req) }
+        body = given.clone()
+    }
+    let wanted: Option<str> = .None
+    if present(body, "provider") is .Some(w) {
+        let name = w.as_str() ?? ""
+        if name.is_empty() { return no(fun, 400, "invalid_field", "provider must be the name or the id of a provider") }
+        wanted = .Some(name)
+    }
+    let home = choose(app, wanted, is_tied(body)) catch { e => return no(fun, e.status, e.code, e.message) }
+    let slim = req.clone()
+    if body.get_view("provider") is .Some(_) { slim.body = bytes_of(jo([(k.clone(), v.clone()) for (k, v) in pairs_of(body) if k != "provider"]).encode()) }
+    match home {
+        .Here => here(app, fun, slim)
+        .Far(peer) => far_create(app, peer, fun, slim)
+        .Nowhere => no(fun, 503, "no_provider", "No provider is online.")
+    }
+}
+
+fn far_create(app: App, peer: str, fun: str, req: Request) -> Response needs { Sys, sbox.Data } {
+    let res = ask(app, peer, fun, req)
+    if res.status >= 300 { return res }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(res.body)
+    let doc = parsed ?? .Null
+    let id = field_str(doc, "id") ?? ""
+    if fun == "box.sandbox_create" && !id.is_empty() { note_placed(app, id, peer, doc) }
+    if fun == "box.container_create" && !id.is_empty() { change_peer(app, peer, { p => p.containers.push(doc.clone()) }) }
+    reply(res.status, from_far(app, doc, peer))
+}
+
+pub fn far(app: App, peer: str, fun: str, req: Request) -> Response needs { Sys, sbox.Data } {
+    let id = req.hole("id")
+    if fun == "box.sandbox" && session_of(app, peer).is_empty() { if placed_doc(app, id) is .Some(doc) { return okay(doc) } }
+    let res = ask(app, peer, fun, req)
+    if fun == "box.sandbox_delete" && (res.status == 200 || res.status == 404) { forget_placed(app, id, peer) }
+    if fun == "box.sandbox" && res.status == 404 { forget_placed(app, id, peer) }
+    if fun == "box.sandbox" && res.status == 200 {
+        let doc: Option<std.json.Value> = try std.json.Value.parse_bytes(res.body)
+        let found = doc ?? .Null
+        refresh_placed(app, id, peer, found)
+        return okay(from_far(app, found, peer))
+    }
+    res
+}
+
+pub fn here(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data } {
     let id = req.hole("id")
     match fun {
         "box.config" => {
             let viewer = copy_of(app.settings.config, "viewer")
             okay(jo([("viewer", if viewer.is_object() { viewer } else { jo([]) })]))
         }
-        "box.containers" => match (try container_views(app)) { .Ok(list) => okay(jo([("containers", ja(list.clone()))])), .Err(e) => refuse(500, e.why) }
         "box.container_create" => match (try create_container(app, req.json() ?? jo([]))) { .Ok(v) => reply(201, v), .Err(e) => refuse(500, e.why) }
         "box.container" => match (try inspect_container(app, id)) { .Ok(v) => okay(jo([("id", js(id)), ("inspect", v.clone())])), .Err(e) => refuse(404, e.why) }
         "box.container_delete" => remove_container(app, id)
-        "box.viewer" => match (try mint_viewer_url(app, id, req.param("origin") ?? "")) { .Ok(url) => okay(jo([("url", js(url))])), .Err(e) => refuse(503, e.why) }
+        "box.viewer" => match (try mint_viewer_url(app, id, req.param("origin") ?? "", req.base)) { .Ok(url) => okay(jo([("url", js(url))])), .Err(e) => refuse(503, e.why) }
         "box.picture" => thumbnail(app, id, req)
-        "box.open" => open_screen(app, id, req.param("origin") ?? "")
+        "box.open" => open_screen(app, id, req.param("origin") ?? "", req.base)
         "box.thumb" => match (try read_snapshot(app, id)) {
             .Ok(img) => Response { status: 200, content_type: "image/png", body: img.clone() }.with("cache-control", "no-cache")
             .Err(e) => refuse(404, e.why)
         }
         "box.snapshot" => match capture_snapshot(app, id) { .Some(v) => okay(v), .None => refuse(501, "Screenshot not supported") }
-        "box.health" => okay(jo([("ok", jb(true)), ("ready", jb(true)), ("service", js("sandbox2-orchestration")), ("tracked", jn(app.store.with { st => st.records.len() }))]))
-        "box.sandboxes" => okay(jo([("sandboxes", ja([list_item(r) for r in list_records(app)]))]))
         "box.sandbox_create" => handle_create(app, req)
         "box.sandbox" => match find_tracked(app, id) { .Some(r) => okay(detail(app, r)), .None => deny(404, "not_found", "No such sandbox: $id") }
         "box.sandbox_delete" => remove_sandbox(app, id)

@@ -143,6 +143,36 @@ pub fn End.arm(mut e: End, mut p: std.sys.Poller, token: u64, room: bool) needs 
     e.writing = write
 }
 
+pub fn End.leave(mut e: End, mut p: std.sys.Poller) needs { std.sys.Poll } {
+    if e.reading || e.writing { let _ = try std.sys.Poll.deregister(mut p, e.raw()) }
+    e.reading = false
+    e.writing = false
+}
+
+pub fn End.line(mut e: End) -> Option<str> {
+    while !e.rx.is_empty() {
+        let at = std.bytes.find_byte(e.rx, 0, e.rx.len(), '\n')
+        if at >= e.rx.len() { return .None }
+        let text = std.text.from_utf8_lossy(e.rx.view_range(0, at)).trim()
+        e.rx.consume(at + 1)
+        if !text.is_empty() { return .Some(text) }
+    }
+    .None
+}
+
+pub fn End.take(mut e: End, mut p: std.sys.Poller, size: u64, deadline: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let out: Vec<u8> = []
+    while out.len() < size {
+        let left = size - out.len()
+        let n = if e.rx.len() < left { e.rx.len() } else { left }
+        out.push_bytes(e.rx.view_range(0, n))
+        e.rx.consume(n)
+        if n == left { break }
+        if e.ended || e.dead || !e.await_input(mut p, deadline) { return .None }
+    }
+    .Some(out)
+}
+
 pub fn turn(mut p: std.sys.Poller, timeout_ns: u64) -> Vec<std.sys.PollEvent> needs { std.sys.Poll } {
     let events: Vec<std.sys.PollEvent> = []
     let _ = try std.sys.Poll.wait(mut p, mut events, .Some(timeout_ns))

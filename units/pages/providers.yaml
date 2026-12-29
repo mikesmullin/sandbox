@@ -1,0 +1,43 @@
+page: providers
+doc: The machines that run the sandboxes, and how to add one.
+state:
+  list: {}
+  gone: {}
+derive:
+  rows: "list.data.providers ?? []"
+  on: "filter(rows, p => p.online)"
+on:
+  load: |
+    title 'Providers'
+    call providers_list -> list
+  again: call providers_list -> list
+  list_done: after 5000 again
+  live: "when event.topic == 'sandboxes' || event.topic == 'all': call providers_list -> list"
+  forget: "call providers_forget {id: event.id} -> gone"
+  gone_done: call providers_list -> list
+template: |
+  <div class="page">
+    <AppBar page="providers" title="{list.ok ? plural(len(rows), 'machine') + ', ' + len(on) + ' online' : ''}"/>
+    <div class="body">
+      <p :if="gone.ok == false" class="bad">{gone.data.error.message ?? 'The server does not answer.'}</p>
+      <p :if="list.ok == false" class="bad">{list.data.error.message ?? 'The server does not answer. The page looks again by itself.'}</p>
+      <EmptyNote :if="list.ok && !len(rows)" icon="hard-drives" title="No machine yet" text="This hub runs no sandboxes itself, so it needs a provider."/>
+      <div class="wall"><ProviderCard :for="p in rows" :key="p.id" machine={p} now={$now} @forget="forget"/></div>
+      <section class="how">
+        <h2>Add a machine</h2>
+        <p>It needs the sbox binary, podman or docker, and the sandbox images. It calls this hub, so it can be behind a router. Put these lines in <code>~/.config/sbox/config.yaml</code> there, and start <code>sbox --provider</code>:</p>
+        <pre>{'hub: address-of-this-hub\nhub_key: what is in .sbox-provider-key on the hub'}</pre>
+        <p>Whoever has the key can join the pool and gets the work of its users, so keep it like a password.</p>
+      </section>
+    </div>
+  </div>
+css: |
+  .page { height: 100%; display: flex; flex-direction: column; }
+  .body { flex: 1; min-height: 0; overflow: auto; padding: 16px; }
+  .wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); align-items: start; gap: 14px; }
+  .how { max-width: 640px; margin-top: 28px; }
+  h2 { margin: 0 0 6px; font-size: 14px; }
+  p { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.55; }
+  code { font: 12px var(--mono); color: var(--text); }
+  pre { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font: 12px/1.6 var(--mono); }
+  .bad { color: var(--pastel-red); }

@@ -455,3 +455,35 @@ AJCS stamps it at provision time (`system: 'ajcs'`, `kind: 'run'`, the run
 id, a `{job} #{number}` label, and the deep link into the ajcs a-ui) —
 see the ajcs developer contract's SANDBOX-LINK delta. The reverse chip on
 the sandbox wall reads exactly this field.
+
+## Delta — the pool (2026-12-28; hub and providers)
+
+The routes, bodies and statuses above stay as they are. A hub adds:
+
+- **Every sandbox and container** has `provider: { id, name, online, local }`.
+  `local` is true when it runs on the machine of the hub.
+- **`provider` in a create body** (optional, a name or an id) picks the machine.
+  Without it the hub picks one.
+- **`mcpPort`, `quicPort`, `mcpUrl` and `execUrl` are null** for a sandbox on
+  another machine, since its ports are on the loopback of that machine. Use
+  `/mcp/…` and `/exec/…` under `/api/orchestration/sandboxes/:id`, which work
+  for every sandbox.
+- **The state `offline`**: the provider is away, and what its sandbox does is
+  unknown. It is not terminal: the real state is back when the provider is.
+
+`GET /api/orchestration/providers` → `200 { providers: [...] }`.
+`DELETE /api/orchestration/providers/:id` → `200 { id, forgotten: true }`. It
+forgets an offline provider and its sandboxes on the hub, and deletes nothing on
+the machine. They are back when the provider registers again.
+
+| HTTP | code | when |
+|---|---|---|
+| 400 | `unknown_provider` | no provider has this name or id |
+| 400 | `provider_needed` | `volumes` or `devices` without `provider`, and several machines are possible |
+| 401 | `unauthorized` | the hub asks for its token, and it is missing or wrong |
+| 403 | `not_shared` | the provider does not share this folder, or a device was asked for |
+| 409 | `provider_online` | an online provider cannot be forgotten |
+| 502 | `provider_lost` | the connection broke during the request — **outcome unknown** |
+| 503 | `provider_offline` | the provider of this sandbox is away |
+| 503 | `provider_busy` | all lines of the provider are in use |
+| 503 | `no_provider` | no provider is online |

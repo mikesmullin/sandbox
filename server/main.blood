@@ -1,7 +1,7 @@
 namespace sbox
 
 @derive(hyper.Api)
-@hyper.api(title: "sbox-b", version: "1.0.0", description: "Every operation is defined by a unit in units/api.")
+@hyper.api(title: "sbox", version: "1.0.0", description: "Every operation is defined by a unit in units/api.")
 pub shareable service Engine {
     @hyper.get(path: "/_vein/bundle")
     fn bundle() -> http.Response
@@ -40,6 +40,7 @@ pub layer Units(w: World, app: sbox.box.App): hyper.App needs { hyper.App, Data,
     }
     fn handle(mut c: hyper.Ctx) -> http.Response {
         let id = c.route()
+        if door(app, c) is .Some(stop) { return stop }
         if id == http.NO_ROUTE { return w.missing(c.method().name(), c.path()) ?? hyper.App.handle(mut c) }
         if id < first || (id - first).to_u64() >= 2 * w.routes.len() { return hyper.App.handle(mut c) }
         let r = w.routes[(id - first).to_u64() % w.routes.len()]
@@ -95,9 +96,9 @@ priv fn answer(w: World, r: Route, c: hyper.Ctx) -> str needs { Data, std.sys.Fs
     h.json_str(out)
 }
 
-priv fn look(dir: str) -> (u64, u64, u64) needs { std.sys.Fs } {
-    let all = unit_files(dir)
-    (stamp(all.filter { p => is_server_unit(p) }), stamp(all.filter { p => !is_server_unit(p) }), stamp(["web/public/vein.wasm", "web/public/host.js", "web/public/index.html", "web/public/theme.css"]))
+priv fn look(home: str) -> (u64, u64, u64) needs { std.sys.Fs } {
+    let all = unit_files(beside(home, UNITS))
+    (stamp(all.filter { p => is_server_unit(p) }), stamp(all.filter { p => !is_server_unit(p) }), stamp([beside(home, p) for p in ["web/public/vein.wasm", "web/public/host.js", "web/public/index.html", "web/public/theme.css"]]))
 }
 
 priv fn watch(dir: str, app: sbox.box.App) needs { std.sys.Fs, std.sys.Process, http.SseHub, std.tasks.Tasks } fails { std.tasks.Cancelled } {
@@ -146,21 +147,21 @@ priv fn tell_issues(w: World) needs { std.sys.Stdio } {
 priv fn serve_options(s: sbox.box.Settings) -> hyper.Serve needs { std.sys.Process, std.sys.Stdio } {
     let host = s.var("HOST") ?? "127.0.0.1"
     let public = host == "0.0.0.0"
-    if !public && host != "127.0.0.1" && host != "localhost" { std.sys.Stdio.eprintln("sbox-b: HOST is 127.0.0.1 or 0.0.0.0, not $host"); std.sys.Process.exit(2) }
+    if !public && host != "127.0.0.1" && host != "localhost" { std.sys.Stdio.eprintln("sbox: HOST is 127.0.0.1 or 0.0.0.0, not $host"); std.sys.Process.exit(2) }
     let given = std.num.parse_u64(s.var("PORT") ?? "3000") ?? 0
     hyper.Serve { port: if given > 0 && given < 65_536 { given.to_u16() } else { 3000 }, public, workers: WORKERS, max_body: MAX_BODY }
 }
 
-priv fn serve(w: World, app: sbox.box.App, plane: sbox.box.Plane, options: hyper.Serve) needs { std.sys.Host, std.tasks.Tasks, Data, http.SseHub, hyper.Source } fails { std.sys.IoError, hyper.BadConfig } {
+priv fn serve(home: str, w: World, app: sbox.box.App, plane: sbox.box.Plane, options: hyper.Serve) needs { std.sys.Host, std.tasks.Tasks, Data, http.SseHub, hyper.Source } fails { std.sys.IoError, hyper.BadConfig } {
     provide {
-        EngineLive(UNITS), Engine.App, hyper.static_files.Plugin(hyper.static_files.Config { root: "web/public", fallback: "index.html" }), Units(w, app), hyper.openapi.Serve(hyper.openapi.Options { docs_path: "" }),
+        EngineLive(beside(home, UNITS)), Engine.App, hyper.static_files.Plugin(hyper.static_files.Config { root: beside(home, "web/public"), fallback: "index.html" }), Units(w, app), hyper.openapi.Serve(hyper.openapi.Options { docs_path: "" }),
     } {
         std.sys.Stdio.eprintln("http://127.0.0.1:${options.port}/  /journal  /storybook  /db  /api  /openapi.json  /mcp")
         hyper.stoppable() {
             scope {
                 let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
                 for i in 0..sbox.box.CREW { crew.push(fork { sbox.box.work(app, plane, i) }) }
-                let eyes = fork { watch(UNITS, app)? }
+                let eyes = fork { watch(home, app)? }
                 defer std.tasks.Task.cancel(move eyes)
                 hyper.run_live(options) catch { _ => std.sys.Process.exit(1) }
                 if options.port > 0 { std.sys.Process.exit(0) }
@@ -170,25 +171,60 @@ priv fn serve(w: World, app: sbox.box.App, plane: sbox.box.Plane, options: hyper
     }
 }
 
+const USAGE: str = "sbox — a pool of sandboxes\n\n  sbox --hub --provider   a hub that also runs sandboxes on this machine\n  sbox --hub              a hub only: the API, and the pool of providers\n  sbox --provider         a provider only: it lends this machine to the hub in SBOX_HUB\n                          or in ~/.config/sbox/config.yaml (hub and hub_key)"
+
+priv fn roles() -> Option<(bool, bool)> needs { std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let (hub, provider) = (false, false)
+    for a in std.os.args() {
+        match a {
+            "--hub" => { hub = true }
+            "--provider" => { provider = true }
+            "-h" | "--help" => { let _ = try std.sys.Stdio.write_out("$USAGE\n"); std.sys.Process.exit(0) }
+            _ => { std.sys.Stdio.eprintln("sbox: what is $a?\n\n$USAGE"); return .None }
+        }
+    }
+    if !hub && !provider { std.sys.Stdio.eprintln(USAGE); return .None }
+    .Some((hub, provider))
+}
+
+priv fn lend(app: sbox.box.App, hub: sbox.box.HubAddress) needs { sbox.box.Sys, Data, std.tasks.Tasks } {
+    scope {
+        let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for i in 0..sbox.box.HANDS { crew.push(fork { sbox.box.lend(app, i) }) }
+        for i in 0..sbox.box.LINES { crew.push(fork { sbox.box.serve_line(app, hub, i) }) }
+        sbox.box.keep_control(app, hub)
+        for t in move crew { std.tasks.Task.join_ok(move t) }
+    }
+}
+
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, DbError } {
-    if !(std.sys.Fs.exists(UNITS)?) { std.sys.Stdio.eprintln("sbox-b: there is no folder `$UNITS` here. Start it from the root of the project"); std.sys.Process.exit(2) }
-    let settings = sbox.box.load_settings()
-    let .Some(options) = hyper.supervise(serve_options(settings))? else { return }
+    let .Some(role) = roles() else { std.sys.Process.exit(2); return }
+    let settings = sbox.box.load_settings(role.0, role.1, is_project())
+    let options = hyper.Serve {}
+    let hub: Option<sbox.box.HubAddress> = .None
+    if role.0 {
+        let .Some(own) = hyper.supervise(serve_options(settings))? else { return }
+        options = own
+    } else {
+        match (try sbox.box.hub_address(settings)) { .Ok(h) => { hub = .Some(h.clone()) }, .Err(e) => { std.sys.Stdio.eprintln("sbox: ${e.why}"); std.sys.Process.exit(2) } }
+    }
     std.sys.Process.ignore_sigpipe()
-    let w = World.load(UNITS)
+    let .Some(home) = find_home(settings) else { std.sys.Stdio.eprintln("sbox: this build has no units in it, and there is no folder `$UNITS` here. Build it with scripts/tools.sh, or start it from the root of the project"); std.sys.Process.exit(2); return }
+    let w = World.load(beside(home, UNITS))
     let database = sbox.box.database_file(settings)
     std.sys.Fs.make_dir_all(sbox.box.parent_dir(database))?
     if !std.sys.Fs.exists(database)? { sbox.box.write_private(database, "") }
     provide { std.tasks.PoolTasks, SqliteData(database), http.SseHub.Memory(http.SseHubConfig {}), hyper.Source.None } {
         keep_copy(database, w.tables)?
-        let changes = migrate(w.heap, w.tables) catch { e => { std.sys.Stdio.eprintln("sbox-b: the database does not take the schema: ${e.why()}"); fail e } }
+        let changes = migrate(w.heap, w.tables) catch { e => { std.sys.Stdio.eprintln("sbox: the database does not take the schema: ${e.why()}"); fail e } }
         for line in changes { std.sys.Stdio.eprintln("migrated $line") }
-        check_sql(mut w.routes)
-        tell_issues(w)
         let app = sbox.box.App.open(move settings, changes.contains("sandboxes: the table is missing"))
         defer sbox.box.App.close(move app)
+        if hub is .Some(h) { lend(app, h); return }
+        check_sql(mut w.routes)
+        tell_issues(w)
         let plane = sbox.box.open_plane(app)
         defer sbox.box.Plane.close(move plane)
-        serve(w, app, plane, options)?
+        serve(home, w, app, plane, options)?
     }
 }

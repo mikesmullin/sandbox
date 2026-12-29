@@ -245,8 +245,9 @@ fn tag_bytes(jpeg: Vec<u8>) -> Vec<u8> {
     out
 }
 
-pub fn open_screen(app: App, id: str, origin: str) -> Response needs { Sys } {
-    let .Some(base) = viewer_base(app, origin) else { return refuse(503, "config.yaml has no viewer.host and viewer.port") }
+pub fn open_screen(app: App, id: str, origin: str, given: str) -> Response needs { Sys } {
+    let found: Option<str> = if given.is_empty() { viewer_base(app, origin) } else { .Some(given.clone()) }
+    let .Some(base) = found else { return refuse(503, "config.yaml has no viewer.host and viewer.port") }
     if (try require_desktop(app, id)) is .Err(e) { return refuse(404, e.why) }
     let ticket = random_hex(24)
     let now = now_ms()

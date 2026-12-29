@@ -9,7 +9,17 @@ fi
 [[ -n "$BLOOD_WASM_LD" ]] || { echo "There is no wasm-ld. Install lld, or set BLOOD_WASM_LD." >&2; exit 1; }
 
 wasm() { blood build vein.web.root -o web/public/vein.wasm --emit cdylib --target wasm32-unknown-unknown "$@"; }
-server() { blood build sbox.main -o .build/sbox-b "$@"; }
+server() { blood build sbox.main -o .build/sbox.bare "$@" && pack; }
+
+pack() {
+  local list; list="$(cd "$root" && find units web/public -type f | LC_ALL=C sort)"
+  local out=.build/sbox.pack f
+  : > "$out"
+  while IFS= read -r f; do printf '%s %s\n' "$(wc -c < "$f" | tr -d ' ')" "$f"; cat "$f"; done <<< "$list" >> "$out"
+  { cat .build/sbox.bare "$out"; printf 'SBOXPACK%024d' "$(wc -c < "$out" | tr -d ' ')"; } > .build/sbox.new
+  chmod +x .build/sbox.new
+  mv .build/sbox.new .build/sbox
+}
 gateway() { blood build sbox.lan.main -o .build/sbox-lan "$@"; }
 
 bandage() {

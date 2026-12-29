@@ -13,3 +13,4 @@ components:
   - shell-box
   - journal-row
   - empty-note
+  - provider-card

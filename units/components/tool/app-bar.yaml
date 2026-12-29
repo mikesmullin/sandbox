@@ -3,10 +3,10 @@ group: Tool
 doc: The top of each page. What is in it goes to the right. The pages of the app come first, and then those that show the units.
 width: 760px
 props:
-  page: {type: enum, options: [home, journal, storybook, db, api], required: true}
+  page: {type: enum, options: [home, providers, journal, storybook, db, api], required: true}
   title: {type: str, doc: What the page shows now.}
 derive:
-  pages: "[{name: 'home', to: '/', icon: 'cube', label: 'Sandboxes'}, {name: 'journal', to: '/journal', icon: 'list-magnifying-glass', label: 'Journal'}, {name: 'storybook', to: '/storybook', icon: 'diamonds-four', label: 'Components', tool: true}, {name: 'db', to: '/db', icon: 'database', label: 'Database', tool: true}, {name: 'api', to: '/api', icon: 'plugs-connected', label: 'API', tool: true}]"
+  pages: "[{name: 'home', to: '/', icon: 'cube', label: 'Sandboxes'}, {name: 'providers', to: '/providers', icon: 'hard-drives', label: 'Providers'}, {name: 'journal', to: '/journal', icon: 'list-magnifying-glass', label: 'Journal'}, {name: 'storybook', to: '/storybook', icon: 'diamonds-four', label: 'Components', tool: true}, {name: 'db', to: '/db', icon: 'database', label: 'Database', tool: true}, {name: 'api', to: '/api', icon: 'plugs-connected', label: 'API', tool: true}]"
 template: |
   <header class="bar">
     <nav>
@@ -26,6 +26,7 @@ css: |
   .right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 states:
   - {name: Sandboxes, props: {page: home, title: 2 are ready}}
+  - {name: Providers, props: {page: providers}}
   - {name: Journal, props: {page: journal}}
   - {name: Components, props: {page: storybook, title: 16 components}}
   - {name: Database, props: {page: db}}

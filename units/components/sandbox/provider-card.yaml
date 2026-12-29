@@ -1,0 +1,50 @@
+component: provider-card
+group: Pool
+doc: One machine of the pool, and how much of it is in use. An offline one can be taken off the list, with a second click to be sure.
+width: 320px
+props:
+  machine: {type: obj, required: true, doc: "One of GET /api/orchestration/providers."}
+  now: {type: any, doc: What time it is.}
+  confirm: {type: bool, doc: The button is armed at first.}
+emits:
+  forget: "{id}, from the second click."
+state:
+  armed: "=confirm"
+derive:
+  used: "machine.free != null && machine.memory ? round(100 * (machine.memory - machine.free) / machine.memory) : 0"
+  memory: "machine.memory ? round(machine.memory / 1073741824) + ' GB' + (machine.free != null ? ', ' + round(machine.free / 1073741824) + ' free' : '') : 'unknown'"
+  note: "machine.local ? 'This is the hub itself. It shares every folder.' : !machine.online ? 'Last seen ' + ago(machine.lastSeen, now) : machine.binds ? 'It shares some of its folders.' : 'It shares no folders.'"
+on:
+  forget: |
+    when armed: emit forget {id: machine.id}
+    set armed = !armed
+  calm: set armed = false
+template: |
+  <article class="pc {machine.online ? '' : 'is-off'}">
+    <header><i class="ph ph-{machine.local ? 'house-simple' : 'hard-drives'}"/><b>{machine.name}</b><span class="pc-state">{machine.online ? 'online' : 'offline'}</span></header>
+    <dl><div><dt>Sandboxes</dt><dd>{machine.sandboxes}{machine.running ? ', ' + machine.running + ' running' : ''}</dd></div><div><dt>CPUs</dt><dd>{machine.cpus}</dd></div><div><dt>Memory</dt><dd>{memory}</dd></div><div><dt>Engine</dt><dd>{machine.runtime || 'none'}</dd></div></dl>
+    <div class="pc-bar" role="img" aria-label="{used}% of the memory is in use"><i style="width:{used}%"/></div>
+    <footer><small>{note}</small><button :if="!machine.online" type="button" class="{armed ? 'is-armed' : ''}" @click="forget" @focusout="calm">{armed ? 'Forget it and its sandboxes?' : 'Forget'}</button></footer>
+  </article>
+css: |
+  .pc { display: flex; flex-direction: column; gap: 11px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+  header { display: flex; align-items: center; gap: 9px; }
+  header .ph { font-size: 19px; color: var(--accent); }
+  header b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 14px var(--mono); }
+  .pc-state { font-size: 12px; color: var(--ok); }
+  .is-off .pc-state, .is-off header .ph { color: var(--gray-dim); }
+  dl { margin: 0; display: grid; gap: 5px; font-size: 12.5px; }
+  dl div { display: flex; justify-content: space-between; gap: 10px; }
+  dt { color: var(--gray-dim); }
+  dd { margin: 0; }
+  .pc-bar { height: 5px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+  .pc-bar i { display: block; height: 100%; background: var(--accent); }
+  footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
+  footer small { color: var(--gray-dim); font-size: 12px; }
+  footer button { padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: transparent; font-size: 12px; cursor: pointer; }
+  footer button.is-armed { border-color: var(--pastel-red); color: var(--pastel-red); }
+states:
+  - {name: The hub, props: {machine: {id: a0, name: uber, local: true, online: true, cpus: 64, memory: 68719476736, free: 21474836480, running: 2, sandboxes: 16, runtime: podman, binds: true, lastSeen: null}}}
+  - {name: Online, props: {machine: {id: a1, name: laptop, local: false, online: true, cpus: 8, memory: 17179869184, free: 12884901888, running: 0, sandboxes: 1, runtime: podman, binds: false, lastSeen: null}}}
+  - {name: Offline, props: {now: "2026-01-05T12:10:00Z", machine: {id: a1, name: laptop, local: false, online: false, cpus: 8, memory: 17179869184, free: null, running: 0, sandboxes: 1, runtime: podman, binds: null, lastSeen: "2026-01-05T12:00:00Z"}}}
+  - {name: Armed, props: {confirm: true, machine: {id: a1, name: laptop, local: false, online: false, cpus: 8, memory: 17179869184, free: null, running: 0, sandboxes: 1, runtime: podman, binds: null, lastSeen: "2026-01-05T12:00:00Z"}}}

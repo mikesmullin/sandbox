@@ -1,4 +1,20 @@
-# sbox-b — the sandbox backend
+# sbox — a pool of sandboxes
+
+One binary, `sbox`, with two roles:
+
+```mermaid
+graph LR
+  client -->|uses| hub
+  provider -->|registers with| hub
+```
+
+| start it as | what it does |
+|---|---|
+| `sbox --hub --provider` | a hub that also runs sandboxes on its own machine. The local setup |
+| `sbox --hub` | a hub only: the API and the pages. It runs no sandbox, and passes each request to the right provider |
+| `sbox --provider` | a provider only: it lends its machine to a hub elsewhere. It opens no port |
+
+See [The pool](#the-pool) for more than one machine.
 
 It owns the sandbox lifecycle, the AJCS orchestration API, and the two agent
 planes. It is a Blood web app on the **vein**
@@ -9,6 +25,7 @@ and Blood does the work that a statement cannot. It has its own pages, and
 | page | what is there |
 |---|---|
 | `/` | every sandbox with a small live picture; an open one takes the mouse and the keyboard |
+| `/providers` | the machines of the pool, and how to add one |
 | `/journal` | every MCP tool call, live |
 | `/storybook` | the components, each in every state |
 | `/db` | the tables, their rows, and SQL that only reads |
@@ -52,22 +69,30 @@ podman build -t sbox-desktop:latest -f desktop/Containerfile desktop/
 
 Then open <http://127.0.0.1:3000/> and click **New sandbox**.
 
-`dev.sh` needs `wasm-ld` for the browser half. A build without it running:
+`dev.sh` takes the roles as arguments, and without any it is a hub with a local
+provider. It needs `wasm-ld` for the browser half. A build without it running:
 
 ```bash
 . scripts/tools.sh && mkdir -p .build && wasm --release && server --release && gateway --release
-./.build/sbox-b                                   # from this folder: it reads units/ and web/public/
+./.build/sbox --hub --provider                    # in this folder it reads units/ and web/public/ from here
 ```
+
+The binary carries `units/` and `web/public/` with it, so one file is enough on
+another machine. Outside of this folder it unpacks them into `~/.cache/sbox/`.
 
 `sbox-b.service` runs that build as a user unit:
 `systemctl --user enable --now $PWD/sbox-b.service`. Its paths name the folder
 it was written for.
 
 `PORT` overrides the port (default 3000). `HOST` is `127.0.0.1` (default) or
-`0.0.0.0`. Keep the default: `/api/*`, `/db` and `/storybook` ask nobody who
-they are, and the storybook can save unit files.
-`SBOX_ROOT` is the folder with `config.yaml`, the secrets and `data/` (default:
-this one), and `SBOX_DB` names another database file.
+`0.0.0.0`. On `127.0.0.1` nobody has to say who they are. On `0.0.0.0`, or with
+`SBOX_AUTH=1`, everything but `/healthz` and `/openapi.json` needs the token in
+`.sbox-lan-token`: a program sends `Authorization: Bearer <token>`, and a
+person types it once in the browser.
+`SBOX_ROOT` is the folder with `config.yaml`, the secrets and `data/`. The
+default is this folder for a hub that starts in it, and otherwise
+`~/.local/share/sbox/hub` or `~/.local/share/sbox/provider`. `SBOX_DB` names
+another database file.
 `SANDBOX_IMAGE` overrides the image the wall filters on and creates from.
 
 ## The API
@@ -83,6 +108,13 @@ GET    /api/containers/:id/screen   the desktop as a 480px JPEG (ETag / 304)
 POST   /api/containers/:id/screen   mint a one-use ticket → WebSocket URL, full size + input
 GET    /api/config                  the SPA's slice of config.yaml
 GET    /healthz
+```
+
+### The pool
+
+```
+GET    /api/orchestration/providers       every machine: online, CPUs, memory, sandboxes
+DELETE /api/orchestration/providers/:id   forget an offline one and its sandboxes
 ```
 
 ### Orchestration plane (AJCS — `docs/orchestration-contract.md`)
@@ -142,6 +174,96 @@ initialize handshake runs per request, and the per-sandbox bearer token is
 recomputed as `HMAC-SHA256(.cua-secret, containerId)` — never persisted,
 never echoed.
 
+## The pool
+
+### Add a machine
+
+On the hub, let others in, and read the key:
+
+```yaml
+# config.yaml, or ~/.config/sbox/config.yaml
+hub_listen: 0.0.0.0        # port 3200. The default is 127.0.0.1
+```
+
+```bash
+cat .sbox-provider-key     # in SBOX_ROOT of the hub
+```
+
+On the other machine, with the binary, podman or docker, and the sandbox images:
+
+```yaml
+# ~/.config/sbox/config.yaml
+hub: hub.example.com       # an address or a name, with :port when it is not 3200
+hub_key: 6f1c….MIIB…
+provider:
+  name: laptop             # default: the host name
+  binds: /home/me/projects # folders that a sandbox may mount, with commas. Default: none
+```
+
+```bash
+sbox --provider
+```
+
+| setting | environment |
+|---|---|
+| `hub_listen` | `SBOX_HUB_LISTEN` |
+| `hub`, `hub_key` | `SBOX_HUB`, `SBOX_HUB_KEY` |
+| `provider.name`, `provider.binds` | `SBOX_PROVIDER_NAME`, `SBOX_PROVIDER_BINDS` |
+| `auth` | `SBOX_AUTH` |
+| `viewer.bind` | `SBOX_VIEWER_BIND` |
+
+The environment wins over `~/.config/sbox/config.yaml`, and that wins over
+`config.yaml` in `SBOX_ROOT`. `SANDBOX2_CONFIG_FILE` replaces both files.
+
+### How it works
+
+The **provider calls the hub**, so it can be behind a router or a firewall. It
+keeps one control line, which says every few seconds how it is, and 64 free
+lines. The hub takes a free line for each request, and for each viewer or screen
+connection. All of them are TLS on the port of `hub_listen`.
+
+The provider owns its sandboxes: their records, tokens and volumes stay there,
+and they keep running when the hub or the provider stops. The hub remembers
+which provider has which sandbox. While a provider is away its sandboxes are in
+the lists with the state `offline`, and a request for one is a 503
+`provider_offline`. The provider tries again by itself until the hub is back.
+
+### Where a sandbox goes
+
+`"provider": "laptop"` in a create request names the machine, by its name or
+its id. Without it the hub takes the one with the fewest running sandboxes per
+CPU. A request with `volumes` or `devices` belongs to one machine: it stays on
+the hub when the hub is a provider too, and otherwise it has to name one if
+several are online.
+
+The images are not copied. A provider without the image tries to pull it, and
+the sandbox gets the state `error` when it cannot.
+
+### Who trusts whom
+
+- The key is a password. Whoever has it can join the pool, and then sees the
+  work that it gets. It holds the certificate of the hub too, so a provider
+  never talks to anybody else.
+- A provider lends containers, and not the machine: it refuses devices, and
+  every folder that is not in `provider.binds`. The hub's own machine shares
+  every folder with its clients, as before.
+- To take a machine out for good, delete `.sbox-provider-key` on the hub,
+  restart it, and give the new key to the others.
+
+### A hub on a server
+
+```bash
+HOST=0.0.0.0 SBOX_HUB_LISTEN=0.0.0.0 sbox --hub
+```
+
+Port 3000 is plain HTTP, so the token is readable on the way. Put a proxy with
+TLS before it, leave `HOST` as it is, and set `SBOX_AUTH=1`: the hub cannot see
+that a proxy makes it public.
+
+`viewer.host` is the name or address that browsers get for the desktops, and
+`viewer.bind` the address of the machine to listen on, when that is another one.
+Its certificate is self-signed.
+
 ## The image matrix
 
 | kind | contents | ready when | size | boot |
@@ -173,7 +295,7 @@ viewer:
   fps: 15              # optional cap (default 15)
 ```
 
-sbox-b then serves the viewer on **two listeners**:
+The hub then serves the viewer on **two listeners**:
 
 | client | URL | why |
 |---|---|---|
@@ -268,7 +390,9 @@ sbox-b/
 ├── vein/                         the engine: units, templates, styles, expressions (no I/O)
 ├── web/                          vein for the browser (wasm), and public/ with host.js
 ├── server/
-│   ├── main.blood                start, routes, live updates, restart
+│   ├── main.blood                the roles, start, routes, live updates, restart
+│   ├── door.blood                the token, when the hub is public
+│   ├── pack.blood                the units and pages inside the binary
 │   ├── routes.blood, errors.blood, world.blood, schema.blood, data.blood
 │   │                             API units to HTTP and OpenAPI, table units to SQLite
 │   └── box/                      the sandboxes
@@ -279,7 +403,10 @@ sbox-b/
 │       ├── containers.blood      lifecycle, HMAC tokens, readiness, viewer URLs
 │       ├── orchestration.blood   AJCS lifecycle (with validate.blood and store.blood)
 │       ├── legacy.blood          takes over the state file of older versions
-│       ├── plane.blood           the threads and listeners of the viewer plane
+│       ├── hub.blood             THE POOL — providers, who has what, where a new one goes
+│       ├── provider.blood        the other end: calls the hub, and does what it asks
+│       ├── machine.blood         what this machine is and has
+│       ├── plane.blood           the threads and listeners
 │       ├── viewer.blood          the viewer plane: allow-list proxy, TLS
 │       ├── screen.blood          the desktop as JPEG: small to look at, full size to use
 │       ├── driver.blood          the two agent facades
@@ -351,7 +478,7 @@ publishes to `127.0.0.1` only, and rootless podman gives the container no
 host-visible address at all (the wall shows `-`). Everything — the viewer,
 the agent planes, the readiness probe — goes through a published port on
 loopback. Code that reaches for a container IP is code that will not survive
-the next engine. Cross-device viewing does not change that: sbox-b's viewer
+the next engine. Cross-device viewing does not change that: the viewer
 plane proxies to loopback rather than publishing anything wider.
 
 ## Gotchas

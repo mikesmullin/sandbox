@@ -6,7 +6,7 @@ state:
   made: {}
   gone: {}
   ran: {}
-  config: {}
+  pool: {}
   going: []
   making: false
   tab: All
@@ -16,18 +16,18 @@ state:
 derive:
   rows: "list.data.sandboxes ?? []"
   ready: "filter(rows, b => b.state == 'ready')"
-  shown: "tab == 'All' ? rows : tab == 'Stopped' ? filter(rows, b => b.state == 'stopped' || b.state == 'error') : filter(rows, b => b.state != 'stopped' && b.state != 'error')"
+  shown: "tab == 'All' ? rows : tab == 'Stopped' ? filter(rows, b => contains(['stopped', 'error', 'offline'], b.state)) : filter(rows, b => !contains(['stopped', 'error', 'offline'], b.state))"
   box: "find(rows, b => b.id == sel)"
   more: "one.data.id == sel ? one.data : box"
   desk: "box.kind == 'headed'"
-  port: "config.data.viewer.port"
+  machines: "map(filter(pool.data.providers ?? [], p => p.online), p => p.name)"
   problems: "made.ok == false ? (made.data.error.details.errors ?? [made.data.error.message ?? 'The server does not answer.']) : []"
-  facts: "flat([[{name: 'Image', value: more.image}, {name: 'Limits', value: more.memory ? (more.cpus ? plural(more.cpus, 'CPU') : 'all CPUs') + ', ' + more.memory : ''}, {name: 'Desktop tools', value: more.mcpUrl}, {name: 'Shell tools', value: more.execUrl}, {name: 'For', value: more.backref.label}, {name: 'Error', value: more.error.message}], map(more.repos ?? [], r => {name: 'Repository', value: r.url + (r.ref ? ' at ' + r.ref : '') + (r.error ? ': ' + r.error : r.path ? ' → ' + r.path : '')}), map(more.volumes ?? [], v => {name: 'Mount', value: (v.path ?? v.name) + ' → ' + v.mount + ', ' + v.mode})])"
+  facts: "flat([[{name: 'Image', value: more.image}, {name: 'Runs on', value: len(pool.data.providers ?? []) > 1 || !more.provider.local ? more.provider.name : ''}, {name: 'Limits', value: more.memory ? (more.cpus ? plural(more.cpus, 'CPU') : 'all CPUs') + ', ' + more.memory : ''}, {name: 'Desktop tools', value: more.mcpUrl}, {name: 'Shell tools', value: more.execUrl}, {name: 'For', value: more.backref.label}, {name: 'Error', value: more.error.message}], map(more.repos ?? [], r => {name: 'Repository', value: r.url + (r.ref ? ' at ' + r.ref : '') + (r.error ? ': ' + r.error : r.path ? ' → ' + r.path : '')}), map(more.volumes ?? [], v => {name: 'Mount', value: (v.path ?? v.name) + ' → ' + v.mount + ', ' + v.mode})])"
 on:
   load: |
     title 'Sandboxes'
     call sandboxes_list -> list
-    call containers_config -> config
+    call providers_list -> pool
     when sel: call sandboxes_sandbox {id: sel} -> one
   again: call sandboxes_list -> list
   list_done: after 10000 again
@@ -42,6 +42,7 @@ on:
   new: |
     set making = !making
     set made = {}
+    call providers_list -> pool
   create: call sandboxes_create event -> made
   made_done: |
     when made.ok: set making = false
@@ -68,12 +69,12 @@ template: |
       <EmptyNote :if="list.ok && !box" title="This sandbox is not there any more" text="Somebody destroyed it, or podman removed its container."/>
       <div :if="box" class="body">
         <div class="stage {desk ? '' : 'is-shell'}">
-          <DesktopView :if="desk" :key="'desk ' + sel" id={sel} control ready={box.state == 'ready'} why={box.state == 'stopped' ? 'It is stopped.' : box.state == 'error' ? box.error.message ?? 'It did not start.' : 'The desktop is starting…'}/>
+          <DesktopView :if="desk" :key="'desk ' + sel" id={sel} control ready={box.state == 'ready'} why={box.state == 'offline' ? 'Its provider is offline.' : box.state == 'stopped' ? 'It is stopped.' : box.state == 'error' ? box.error.message ?? 'It did not start.' : 'The desktop is starting…'}/>
           <ShellBox :else :key="'shell ' + sel" lines={lines} busy={ran.loading ?? false} off={box.state == 'ready' ? '' : 'The sandbox is ' + box.state + '.'} @run="run"/>
         </div>
         <aside class="side">
           <FactList items={facts} @copy="copy"/>
-          <div class="acts"><button type="button" class="quiet" disabled={!one.data.token} title="Copy the token of its tools" @click="token"><i class="ph ph-key"/>Copy token</button><a :if="desk && port && box.state == 'ready'" class="quiet" target="_blank" href="http://127.0.0.1:{port}/s/{sel}/open"><i class="ph ph-video-camera"/>Video viewer</a></div>
+          <div class="acts"><button type="button" class="quiet" disabled={!one.data.token} title="Copy the token of its tools" @click="token"><i class="ph ph-key"/>Copy token</button><a :if="desk && box.state == 'ready'" class="quiet" target="_blank" href="/api/containers/{sel}/viewer" data-mint=""><i class="ph ph-video-camera"/>Video viewer</a></div>
           <h5>History</h5>
           <StateTrail items={more.transitions ?? []} now={$now}/>
           <div :if="desk && box.state == 'ready'" class="mini"><h5>Shell</h5><ShellBox :key="'mini ' + sel" lines={lines} busy={ran.loading ?? false} @run="run"/></div>
@@ -82,7 +83,7 @@ template: |
     </section>
     <section :else class="all">
       <header class="head"><TabBar tabs={['All', 'Running', 'Stopped']} value={tab} @pick="tab"/><span class="gap"/><button type="button" class="main" @click="new"><i class="ph ph-{making ? 'x' : 'plus'}"/>{making ? 'Close' : 'New sandbox'}</button></header>
-      <div :if="making" class="form"><SandboxForm busy={made.loading ?? false} problems={problems} @create="create" @close="new"/></div>
+      <div :if="making" class="form"><SandboxForm busy={made.loading ?? false} problems={problems} providers={machines} @create="create" @close="new"/></div>
       <p :if="gone.ok == false" class="bad">{gone.data.error.message ?? 'The server does not answer.'}</p>
       <p :if="list.ok == false" class="bad">{list.data.error.message ?? 'The server does not answer. The page looks again by itself.'}</p>
       <EmptyNote :if="list.ok && !len(shown)" title={len(rows) ? 'None of them' : 'No sandbox yet'} text={len(rows) ? '' : 'A new one is an isolated container with a shell, and with a desktop when you want one.'}/>

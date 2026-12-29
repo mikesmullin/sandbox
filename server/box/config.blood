@@ -4,22 +4,57 @@ pub struct Settings {
     root: str
     env: Map<str, str>
     config: std.json.Value
+    pub hub: bool = true
+    pub provider: bool = true
 }
 
-const ENV_NAMES: [str; 22] = [
+const ENV_NAMES: [str; 32] = [
     "HOST", "PORT", "SBOX_ROOT", "SANDBOX2_CONFIG_FILE", "SBOX_LAN_TOKEN", "SBOX_LAN_BIND", "SBOX_UPSTREAM",
     "SANDBOX_RUNTIME", "SANDBOX_IMAGE", "SANDBOX_IMAGE_HEADLESS", "CUA_TOKEN_SECRET", "SBOX_SNAPSHOT_DIR",
     "MCP_DRIVER_TIMEOUT_MS", "SBOX_CREATE_TIMEOUT_MS", "ORCHESTRATION_STATE_FILE", "SBOX_DB", "PATH", "HOME", "USER",
-    "XDG_RUNTIME_DIR", "TMPDIR", "LANG",
+    "XDG_RUNTIME_DIR", "TMPDIR", "LANG", "XDG_CONFIG_HOME", "SBOX_AUTH",
+    "SBOX_HUB", "SBOX_HUB_KEY", "SBOX_HUB_LISTEN", "SBOX_PROVIDER_NAME", "SBOX_PROVIDER_BINDS", "HOSTNAME", "SBOX_VIEWER_BIND", "XDG_CACHE_HOME",
 ]
 
-pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+pub fn load_settings(hub: bool, provider: bool, in_project: bool) -> Settings needs { std.sys.Env, std.sys.Fs } {
     let env: Map<str, str> = Map.new()
     for name in ENV_NAMES { if std.sys.Env.var(name) is .Some(v) { env.put(name.clone(), v) } }
-    let root = env.get_cloned_str("SBOX_ROOT") ?? (std.path.resolve(".") ?? ".")
-    let path = env.get_cloned_str("SANDBOX2_CONFIG_FILE") ?? "$root/config.yaml"
-    let config = parse_yaml(std.sys.Fs.read_text(path) ?? "")
-    Settings { root, env, config }
+    if env.get_view_str("HOSTNAME") is .None { if (try std.sys.Env.hostname()) is .Ok(h) { env.put("HOSTNAME", h) } }
+    let home = env.get_cloned_str("HOME") ?? "."
+    let own = if hub && in_project { std.path.resolve(".") ?? "." } else { "$home/.local/share/sbox/${if hub { "hub" } else { "provider" }}" }
+    let root = env.get_cloned_str("SBOX_ROOT") ?? own
+    let config = match env.get_cloned_str("SANDBOX2_CONFIG_FILE") {
+        .Some(path) => read_yaml(path)
+        .None => overlay(read_yaml("$root/config.yaml"), read_yaml("${env.get_cloned_str("XDG_CONFIG_HOME") ?? "$home/.config"}/sbox/config.yaml"))
+    }
+    Settings { root, env, config, hub, provider }
+}
+
+fn read_yaml(path: str) -> std.json.Value needs { std.sys.Fs } { parse_yaml(std.sys.Fs.read_text(path) ?? "") }
+
+fn overlay(under: std.json.Value, over: std.json.Value) -> std.json.Value {
+    let out = [(k.clone(), v.clone()) for (k, v) in pairs_of(under) if over.get_view(k) is .None]
+    for (k, v) in pairs_of(over) { out.push((k.clone(), v.clone())) }
+    jo(out)
+}
+
+fn scalar_text(v: std.json.Value) -> Option<str> {
+    if v.is_null() || v.is_object() || v.is_array() { return .None }
+    let t = (v.as_str() ?? v.encode()).trim()
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+pub fn Settings.choice(s: Settings, name: str, group: str, key: str) -> Option<str> {
+    if s.filled(name) is .Some(v) { return .Some(v) }
+    let from = if group.is_empty() { s.config.clone() } else { copy_of(s.config, group) }
+    scalar_text(copy_of(from, key))
+}
+
+pub fn Settings.wants_auth(s: Settings) -> bool {
+    match s.choice("SBOX_AUTH", "", "auth") {
+        .Some(v) => v != "false" && v != "0" && v != "no" && v != "off"
+        .None => (s.var("HOST") ?? "") == "0.0.0.0"
+    }
 }
 
 pub fn Settings.var(s: Settings, name: str) -> Option<str> { s.env.get_cloned_str(name) }

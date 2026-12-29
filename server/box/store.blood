@@ -101,8 +101,11 @@ pub fn Store.save(st: Store, id: str) needs { sbox.Data, std.sys.Stdio } {
 }
 
 pub fn Store.save_active(st: Store) needs { sbox.Data, std.sys.Stdio } {
-    let steps: Vec<sbox.Step> = [sbox.Step { sql: "UPDATE sandboxes SET active = 0 WHERE active = 1" }]
-    if st.active is .Some(id) { steps.push(sbox.Step { sql: "UPDATE sandboxes SET active = 1 WHERE id = ?", params: [t(id)] }) }
+    let steps: Vec<sbox.Step> = []
+    for table in ["sandboxes SET active = 1 WHERE id", "placements SET active = 1 WHERE sandbox_id"] {
+        steps.push(sbox.Step { sql: "UPDATE ${std.text.split(table, " ")[0]} SET active = 0 WHERE active = 1" })
+        if st.active is .Some(id) { steps.push(sbox.Step { sql: "UPDATE $table = ?", params: [t(id)] }) }
+    }
     keep(steps, "the active sandbox")
 }
 
@@ -142,5 +145,6 @@ pub fn load_store() -> Store needs { sbox.Data, std.sys.Stdio } {
         })
         if whole(r[13]) == 1 { st.active = .Some(id) }
     }
+    for r in table_rows("SELECT sandbox_id FROM placements WHERE active = 1") { if st.active is .None { st.active = .Some(sbox.cell(r[0])) } }
     st
 }

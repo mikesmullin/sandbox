@@ -1,0 +1,11 @@
+table: providers
+group: Pool
+doc: One other machine that lends itself to this hub. The hub itself is not in here when it runs sandboxes too.
+columns:
+  id: {type: text, pk: true, doc: The provider made it once and keeps it.}
+  name: {type: text, not_null: true, doc: "What its owner calls it. Without a choice it is the host name."}
+  cpus: {type: int, not_null: true, doc: How many CPUs it has.}
+  memory: {type: int, not_null: true, doc: "Its memory in bytes. 0 is unknown."}
+  runtime: {type: text, not_null: true, doc: "What runs its containers, such as podman."}
+  first_seen: {type: time, not_null: true, doc: When it came for the first time.}
+  last_seen: {type: time, not_null: true, doc: When its last connection began or ended.}

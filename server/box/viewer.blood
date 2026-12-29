@@ -120,6 +120,19 @@ fn open_socket(app: App, mut p: std.sys.Poller, mut c: End, h: ViewHead, raw_id:
 
 fn view(app: App, mut p: std.sys.Poller, mut c: End) needs { Sys } {
     let .Some(h) = view_head(mut p, mut c) else { return }
+    if h.target.starts_with("/s/") {
+        let id = percent_decode(std.text.split(std.text.split(h.target[3..].clone(), "?")[0].clone(), "/")[0].clone())
+        if app.settings.wants_auth() && h.target.starts_with("/s/$id/open") { say(mut p, mut c, "403 Forbidden", "ask the API for an address of the viewer\n"); return }
+        match home_of(app, id) {
+            .Far(peer) => { pass_view(app, mut p, mut c, peer, h); return }
+            .Nowhere => { say(mut p, mut c, "404 Not Found", "unknown or unavailable sandbox\n"); return }
+            .Here => {}
+        }
+    }
+    serve_view(app, mut p, mut c, h, app.settings.viewer_ancestors())
+}
+
+pub fn serve_view(app: App, mut p: std.sys.Poller, mut c: End, h: ViewHead, ancestors: Vec<str>) needs { Sys } {
     let path = h.target.clone()
     let query: str = ""
     let asked = false
@@ -151,13 +164,13 @@ fn view(app: App, mut p: std.sys.Poller, mut c: End) needs { Sys } {
         .Err(_) => say(mut p, mut c, "502 Bad Gateway", "sandbox viewer is unreachable\n")
         .Ok(fd) => {
             let up = End.plain(move fd)
-            if (try up.join(mut p, 2)) is .Ok(_) { forward(app, mut p, mut c, mut up, h, tail, if asked { "?$query" } else { "" }, port) }
+            if (try up.join(mut p, 2)) is .Ok(_) { forward(ancestors, mut p, mut c, mut up, h, tail, if asked { "?$query" } else { "" }, port) }
             up.close()
         }
     }
 }
 
-fn forward(app: App, mut p: std.sys.Poller, mut c: End, mut up: End, h: ViewHead, tail: str, query: str, port: u16) needs { Sys } {
+fn forward(ancestors: Vec<str>, mut p: std.sys.Poller, mut c: End, mut up: End, h: ViewHead, tail: str, query: str, port: u16) needs { Sys } {
     let upgrade = h.headers.any({ kv => (kv.0 == "connection" && std.text.lower(kv.1).contains("upgrade")) || (kv.0 == "upgrade" && std.text.lower(kv.1) == "websocket") })
     up.tx.push_str("${h.method} $tail$query HTTP/1.1\r\nhost: 127.0.0.1:$port\r\n")
     for (name, value) in h.headers {
@@ -166,8 +179,8 @@ fn forward(app: App, mut p: std.sys.Poller, mut c: End, mut up: End, h: ViewHead
     }
     up.tx.push_str(if upgrade { "\r\n" } else { "connection: close\r\n\r\n" })
     let document = h.method == "GET" && !upgrade && (tail == "/viewer/" || tail == "/viewer/index.html")
-    if document && frame_document(app, mut p, mut c, mut up, h) { return }
-    relay(mut p, mut c, mut up)
+    if document && frame_document(ancestors, mut p, mut c, mut up, h) { return }
+    relay(mut p, mut c, mut up, true)
 }
 
 fn upstream_more(mut p: std.sys.Poller, mut up: End, deadline: u64) -> bool needs { Sys } {
@@ -182,7 +195,7 @@ fn upstream_more(mut p: std.sys.Poller, mut up: End, deadline: u64) -> bool need
     false
 }
 
-fn frame_document(app: App, mut p: std.sys.Poller, mut c: End, mut up: End, h: ViewHead) -> bool needs { Sys } {
+fn frame_document(allowed_by: Vec<str>, mut p: std.sys.Poller, mut c: End, mut up: End, h: ViewHead) -> bool needs { Sys } {
     let deadline = after_ms(HEAD_MS)
     c.arm(mut p, 1, false)
     let end: u64 = 0
@@ -198,7 +211,7 @@ fn frame_document(app: App, mut p: std.sys.Poller, mut c: End, mut up: End, h: V
         if k == "content-length" { let n: Option<u64> = try std.text.parse_u64(v); length = n }
     }
     let .Some(want) = length else { return false }
-    let ancestors = app.settings.viewer_ancestors()
+    let ancestors = allowed_by.clone()
     for name in ["origin", "referer"] { if h.first(name) is .Some(v) { if origin_of(v) is .Some(o) { ancestors.push(o.clone()) } } }
     c.tx.push_str("${lines[0]}\r\n")
     for (k, v) in headers {
@@ -226,7 +239,7 @@ fn shift(mut from: End, mut to: End) -> bool {
     true
 }
 
-fn relay(mut p: std.sys.Poller, mut c: End, mut up: End) needs { Sys } {
+fn relay(mut p: std.sys.Poller, mut c: End, mut up: End, half: bool) needs { Sys } {
     while true {
         let moved = false
         if c.pull() { moved = true }
@@ -237,7 +250,7 @@ fn relay(mut p: std.sys.Poller, mut c: End, mut up: End) needs { Sys } {
         if up.push() { moved = true }
         if c.dead || (up.dead && c.drained() && up.rx.is_empty()) { return }
         if (up.ended || up.dead) && up.rx.is_empty() && c.drained() { linger(mut p, mut c); return }
-        if c.ended && c.rx.is_empty() && up.drained() { up.half_close() }
+        if c.ended && c.rx.is_empty() && up.drained() { if !half { return }; up.half_close() }
         if moved { continue }
         c.arm(mut p, 1, c.rx.is_empty())
         up.arm(mut p, 2, up.rx.is_empty())
@@ -294,7 +307,9 @@ fn serial() -> [u8; 16] needs { Sys } fails { Fault } {
     out
 }
 
-fn issue(host: str) -> (Vec<u8>, Vec<u8>) needs { Sys } fails { Fault } {
+pub struct Issued { ca: Vec<u8>, cert: Vec<u8>, key: Vec<u8> }
+
+fn issue(host: str) -> Issued needs { Sys } fails { Fault } {
     let now = std.sys.Clock.wall().ns
     let validity = tls.CertValidity { not_before: std.time.Timestamp { ns: now - 86_400_000_000_000 }, not_after: std.time.Timestamp { ns: now + 10 * YEAR_NS } }
     let root = fresh_key()?
@@ -302,7 +317,7 @@ fn issue(host: str) -> (Vec<u8>, Vec<u8>) needs { Sys } fails { Fault } {
     let ca = tls.cert_ca_p256(tls.CertAuthority { common_name: "sbox-b", key: root, serial: serial()?, validity }) catch { _ => fail Fault { why: "cannot sign the authority" } }
     let cert = tls.cert_leaf_p256(host, validity, ca, root, leaf, serial()?) catch { _ => fail Fault { why: "cannot sign a certificate for $host" } }
     let key = tls.p256_pkcs8(leaf) catch { _ => fail Fault { why: "cannot encode the key" } }
-    (cert, key)
+    Issued { ca, cert, key }
 }
 
 pub fn viewer_identity(app: App, host: str) -> (Vec<u8>, Vec<u8>) needs { Sys } fails { Fault } {
@@ -311,8 +326,8 @@ pub fn viewer_identity(app: App, host: str) -> (Vec<u8>, Vec<u8>) needs { Sys } 
     let key = std.sys.Fs.read("$dir/key.der") ?? []
     if cert.len() <= 32 || key.len() <= 32 {
         let made = issue(host)?
-        cert = made.0.clone()
-        key = made.1.clone()
+        cert = made.cert.clone()
+        key = made.key.clone()
         save_der("$dir/cert.der", cert)
         save_der("$dir/key.der", key)
         let _ = try std.sys.Stdio.write_out("[viewer] generated a self-signed certificate for $host at $dir/cert.der\n")
@@ -333,16 +348,20 @@ fn shake(mut p: std.sys.Poller, server: Option<tls.TlsServer>, move fd: std.os.F
     for i in 0..32 { seed[i] = bytes[i] }
     let raw = fd.borrow().raw_fd()
     let hs = match server { .Some(s) => tls.io.Handshake.server(s, move fd, seed, now_ms(), SHAKE_MS), .None => { std.sys.Net.close_quiet(move fd); return .None } }
+    match move finish_shake(mut p, raw, move hs) {
+        .Ok(e) => .Some(move e)
+        .Err(why) => { std.sys.Stdio.eprintln("[viewer] TLS handshake: $why"); .None }
+    }
+}
+
+fn finish_shake(mut p: std.sys.Poller, raw: i32, move first: tls.io.Handshake) -> Result<End, str> needs { Sys } {
+    let hs = move first
     while true {
         let step = try tls.io.Handshake.drive(move hs, now_ms())
         match move step {
-            .Err(e) => {
-                let why = match e { .Timeout => "timed out", .Io => "connection lost", .Protocol => "refused" }
-                std.sys.Stdio.eprintln("[viewer] TLS handshake: $why")
-                return .None
-            }
+            .Err(e) => return .Err(match e { .Timeout => "timed out", .Io => "connection lost", .Protocol => "refused" })
             .Ok(d) => match move d {
-                .Open { stream } => return .Some(End.secure(move stream))
+                .Open { stream } => return .Ok(End.secure(move stream))
                 .Waiting { hs: next } => {
                     hs = move next
                     let want = std.sys.Interest.of(.Readable)
@@ -354,7 +373,7 @@ fn shake(mut p: std.sys.Poller, server: Option<tls.TlsServer>, move fd: std.os.F
         }
     }
     tls.io.Handshake.close(move hs)
-    .None
+    .Err("closed")
 }
 
 pub fn view_worker(app: App, listener: std.os.Fd, identity: Option<(Vec<u8>, Vec<u8>)>) needs { Sys } {

@@ -1,0 +1,10 @@
+table: placements
+group: Pool
+doc: Which provider has which sandbox. The provider keeps the real record, and this is what it said last.
+columns:
+  sandbox_id: {type: text, pk: true, doc: The sandbox.}
+  provider_id: {type: text, not_null: true, ref: providers.id, on_delete: cascade, doc: Where it runs.}
+  doc: {type: json, not_null: true, doc: "It as in GET /api/orchestration/sandboxes, without its token."}
+  active: {type: bool, not_null: true, default: false, doc: Whether the MCP tools work in it.}
+indexes:
+  placements_by_provider: [provider_id]
