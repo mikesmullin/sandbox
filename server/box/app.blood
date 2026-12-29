@@ -1,0 +1,94 @@
+namespace sbox.box
+
+pub bundle Sys = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.SystemStdio, std.sys.Random.Live }
+
+pub struct App {
+    settings: Settings
+    runtime: Option<Runtime>
+    token: str
+    secret: str
+    known_good: Mutex<Map<str, u64>>
+    pulses: Mutex<Pulses>
+    store: Mutex<Store>
+    jobs: std.sync.Channel<str>
+    screens: Mutex<Screens>
+    feed_jobs: std.sync.Channel<FeedJob>
+}
+
+pub struct Pulses { sandboxes: u64 = 0, journal: u64 = 0, leaving: bool = false }
+
+pub fn App.open(move settings: Settings, fresh: bool) -> App needs { Sys, sbox.Data } {
+    let runtime = find_runtime(settings)
+    let token = lan_token(settings)
+    let secret = token_secret(settings)
+    if fresh { import_records(state_file(settings)) }
+    let store = load_store()
+    App {
+        settings: move settings
+        runtime: move runtime
+        token: move token
+        secret: move secret
+        known_good: Mutex.new(Map.new())
+        pulses: Mutex.new(Pulses {})
+        store: Mutex.new(move store)
+        jobs: std.sync.Channel.new(0)
+        screens: Mutex.new(Screens.new())
+        feed_jobs: std.sync.Channel.new(0)
+    }
+}
+
+pub fn App.close(move a: App) {
+    let App { settings: _, runtime: _, token: _, secret: _, known_good, pulses, store, jobs, screens, feed_jobs } = move a
+    let _ = Mutex.into_inner(move known_good)
+    let _ = Mutex.into_inner(move pulses)
+    let _ = Mutex.into_inner(move store)
+    std.sync.Channel.release(move jobs)
+    Screens.close(Mutex.into_inner(move screens))
+    std.sync.Channel.release(move feed_jobs)
+}
+
+pub fn present(v: std.json.Value, key: str) -> Option<view std.json.Value> from { v } {
+    match v.get_view(key) { .Some(x) => if x.is_null() { .None } else { .Some(x) }, .None => .None }
+}
+
+pub fn copy_of(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => .Null }
+}
+
+pub fn keys_of(v: std.json.Value) -> Vec<str> {
+    match v { .Object { keys, .. } => [k.clone() for k in keys.view_of()], _ => [] }
+}
+
+pub fn pairs_of(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } { for i in 0..keys.len() { out.push((keys.get(i).clone(), values.get(i).clone())) } }
+    out
+}
+
+pub fn strs(items: Vec<str>) -> std.json.Value { ja([js(s) for s in items]) }
+
+pub fn has_space(s: str) -> bool {
+    let b: [u8] = s
+    b.any({ c => std.text.is_ascii_space(c) || c == 11 || c == 12 })
+}
+
+pub fn clip_chars(s: str, most: u64) -> str {
+    let b: [u8] = s
+    let seen: u64 = 0
+    for i in 0..b.len() {
+        if (b[i] & 192) != 128 { if seen == most { return s[0..i].clone() }; seen += 1 }
+    }
+    s.clone()
+}
+
+pub fn strip_all(s: str, suffix: str) -> str {
+    let end = s.len()
+    while end >= suffix.len() && s[0..end].ends_with(suffix) { end -= suffix.len() }
+    s[0..end].clone()
+}
+
+pub fn App.pulse(a: App) -> (u64, u64) { a.pulses.with { p => (p.sandboxes, p.journal) } }
+pub fn App.leave(a: App) { a.pulses.with { p => { p.leaving = true } } }
+pub fn App.is_leaving(a: App) -> bool { a.pulses.with { p => p.leaving } }
+pub fn App.is_busy(a: App) -> bool { a.store.with { st => !st.in_flight.is_empty() } }
+fn App.changed(a: App) { a.pulses.with { p => { p.sandboxes += 1 } } }

@@ -1,0 +1,102 @@
+api: containers
+base: /api
+error_form: text
+doc: The containers that podman runs now, whoever made them, with their screens.
+errors:
+  failed: {status: 500, message: What podman said.}
+routes:
+  config:
+    get: /config
+    doc: The part of config.yaml about the viewer.
+    run: box.config
+    out: {viewer: any}
+  list:
+    get: /containers
+    doc: Every container with one of the two images of the config.
+    run: box.containers
+    errors:
+      failed: {status: 500, message: What podman said.}
+    out: {containers: any}
+  create:
+    post: /containers
+    doc: Makes and starts a container at once. It has no record, so use POST /api/orchestration/sandboxes in new code.
+    status: 201
+    in:
+      image: {type: str, doc: Any image reference., example: "sbox-desktop:latest"}
+      cpus: {type: int, default: 4}
+      memory: {type: str, default: 2048M}
+    run: box.container_create
+    touches: [sandboxes]
+    errors:
+      failed: {status: 500, message: What podman said.}
+    out: {id: str, state: str, mcpPort: int, quicPort: int}
+  container:
+    get: /containers/{id}
+    doc: What podman knows about a container.
+    in:
+      id: {type: str}
+    run: box.container
+    errors:
+      missing: {status: 404, message: There is no such container.}
+    out: {id: str, inspect: any}
+  delete:
+    delete: /containers/{id}
+    doc: Stops and removes a container.
+    in:
+      id: {type: str}
+    run: box.container_delete
+    touches: [sandboxes]
+    errors:
+      failed: {status: 500, message: What podman said.}
+    out: {deleted: str}
+  viewer:
+    get: /containers/{id}/viewer
+    doc: The address of the video viewer of a desktop. It works once and for a short time.
+    in:
+      id: {type: str}
+      origin: {type: str, doc: "The origin of the page that shows it. It decides between loopback and the LAN.", example: "http://127.0.0.1:3000"}
+    run: box.viewer
+    errors:
+      unavailable: {status: 503, message: The container is not ready.}
+    out: {url: str}
+  picture:
+    get: /containers/{id}/screen
+    doc: The desktop as a small JPEG. It has an ETag, so the same picture is a 304.
+    in:
+      id: {type: str}
+      if_none_match: {type: str, at: header, doc: The ETag of the last picture.}
+    run: box.picture
+    errors:
+      missing: {status: 404, message: There is no such desktop.}
+      no_picture: {status: 503, message: The desktop gave no picture in five seconds.}
+    out: any
+  open:
+    post: /containers/{id}/screen
+    doc: The address of a WebSocket with the desktop in full size. It works once, within 30 seconds, and takes the mouse and the keyboard.
+    status: 201
+    in:
+      id: {type: str}
+      origin: {type: str, at: query, doc: The origin of the page that shows it., example: "http://127.0.0.1:3000"}
+    run: box.open
+    errors:
+      missing: {status: 404, message: There is no such desktop.}
+      no_viewer: {status: 503, message: config.yaml has no viewer.host and viewer.port.}
+    out: {url: str}
+  thumb:
+    get: /containers/{id}/thumb
+    doc: The last snapshot as a PNG.
+    in:
+      id: {type: str}
+    run: box.thumb
+    errors:
+      missing: {status: 404, message: There is no snapshot of this container.}
+    out: any
+  snapshot:
+    post: /containers/{id}/snapshot
+    doc: Takes a snapshot of the desktop and keeps it as a file.
+    in:
+      id: {type: str}
+    run: box.snapshot
+    errors:
+      unsupported: {status: 501, message: The container has no desktop to take.}
+    out: {path: str, timestamp: int}

@@ -1,0 +1,19 @@
+collection: studio
+title: Tools of this project
+icon: toolbox
+doc: What the storybook, the database page and the API page are made of.
+cover: {component: data-grid, state: "Sorted"}
+components:
+  - app-bar
+  - cite-bar
+  - collection-tile
+  - tab-bar
+  - tree-row
+  - prop-field
+  - source-editor
+  - comment-box
+  - issue-list
+  - code-block
+  - data-grid
+  - table-card
+  - method-badge

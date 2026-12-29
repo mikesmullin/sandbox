@@ -1,0 +1,23 @@
+component: tab-bar
+group: Tool
+doc: Picks one of a few views.
+props:
+  tabs: {type: list, required: true, doc: The names.}
+  value: {type: str, doc: The name that is open.}
+emits:
+  pick: "{value}"
+on:
+  pick(v): "emit pick {value: v}"
+template: |
+  <div class="tabs" role="tablist">
+    <button :for="t in tabs" :key="t" type="button" role="tab" aria-selected="{t == value ? 'true' : 'false'}" class="tab {t == value ? 'on' : ''}" @click="pick(t)">{t}</button>
+  </div>
+css: |
+  .tabs { display: flex; gap: 2px; flex-wrap: wrap; }
+  .tab { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 4px 9px; border-radius: 6px; cursor: pointer; }
+  .tab:hover { color: var(--text); }
+  .tab.on { background: var(--panel-2); color: var(--text); font-weight: 600; }
+  .tab:focus-visible { outline: 2px solid var(--accent); }
+states:
+  - {name: First, props: {tabs: [Props, Source, Comments], value: Props}}
+  - {name: None, props: {tabs: [All, Controls]}}

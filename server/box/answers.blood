@@ -1,0 +1,57 @@
+namespace sbox.box
+
+const FUNS: [str; 22] = [
+    "box.config", "box.containers", "box.container_create", "box.container", "box.container_delete", "box.viewer", "box.picture", "box.open", "box.thumb", "box.snapshot",
+    "box.health", "box.sandboxes", "box.sandbox_create", "box.sandbox", "box.sandbox_delete", "box.gui_tools", "box.gui_tool", "box.gui_rpc", "box.exec_tools", "box.exec_bash", "box.exec_rpc", "box.mcp",
+]
+
+pub fn is_box_fun(name: str) -> bool { FUNS.any({ f => f == name }) }
+
+pub fn answer(app: App, fun: str, req: Request) -> Response needs { Sys, sbox.Data } {
+    let id = req.hole("id")
+    match fun {
+        "box.config" => {
+            let viewer = copy_of(app.settings.config, "viewer")
+            okay(jo([("viewer", if viewer.is_object() { viewer } else { jo([]) })]))
+        }
+        "box.containers" => match (try container_views(app)) { .Ok(list) => okay(jo([("containers", ja(list.clone()))])), .Err(e) => refuse(500, e.why) }
+        "box.container_create" => match (try create_container(app, req.json() ?? jo([]))) { .Ok(v) => reply(201, v), .Err(e) => refuse(500, e.why) }
+        "box.container" => match (try inspect_container(app, id)) { .Ok(v) => okay(jo([("id", js(id)), ("inspect", v.clone())])), .Err(e) => refuse(404, e.why) }
+        "box.container_delete" => remove_container(app, id)
+        "box.viewer" => match (try mint_viewer_url(app, id, req.param("origin") ?? "")) { .Ok(url) => okay(jo([("url", js(url))])), .Err(e) => refuse(503, e.why) }
+        "box.picture" => thumbnail(app, id, req)
+        "box.open" => open_screen(app, id, req.param("origin") ?? "")
+        "box.thumb" => match (try read_snapshot(app, id)) {
+            .Ok(img) => Response { status: 200, content_type: "image/png", body: img.clone() }.with("cache-control", "no-cache")
+            .Err(e) => refuse(404, e.why)
+        }
+        "box.snapshot" => match capture_snapshot(app, id) { .Some(v) => okay(v), .None => refuse(501, "Screenshot not supported") }
+        "box.health" => okay(jo([("ok", jb(true)), ("ready", jb(true)), ("service", js("sandbox2-orchestration")), ("tracked", jn(app.store.with { st => st.records.len() }))]))
+        "box.sandboxes" => okay(jo([("sandboxes", ja([list_item(r) for r in list_records(app)]))]))
+        "box.sandbox_create" => handle_create(app, req)
+        "box.sandbox" => match find_tracked(app, id) { .Some(r) => okay(detail(app, r)), .None => deny(404, "not_found", "No such sandbox: $id") }
+        "box.sandbox_delete" => remove_sandbox(app, id)
+        "box.gui_tools" => guest_list(app, id, .Gui)
+        "box.gui_tool" => guest_call(app, req, req.hole("name"), .Gui)
+        "box.gui_rpc" => guest_rpc(app, req, .Gui)
+        "box.exec_tools" => guest_list(app, id, .Exec)
+        "box.exec_bash" => guest_call(app, req, "bash", .Exec)
+        "box.exec_rpc" => guest_rpc(app, req, .Exec)
+        "box.mcp" => mcp(app, req)
+        _ => refuse(500, "no such function: $fun")
+    }
+}
+
+fn remove_container(app: App, id: str) -> Response needs { Sys } {
+    if (try lifecycle(app, "stop", id)) is .Err(e) { return refuse(500, e.why) }
+    if (try delete_container(app, id)) is .Err(e) { return refuse(500, e.why) }
+    okay(jo([("deleted", js(id))]))
+}
+
+fn remove_sandbox(app: App, id: str) -> Response needs { Sys, sbox.Data } {
+    if record_of(app, id) is .None { return deny(404, "not_found", "No such sandbox: $id") }
+    match (try destroy(app, id)) {
+        .Ok(v) => okay(jo([("id", js(id)), ("state", js("deleted")), ("volumes", v.clone())]))
+        .Err(e) => deny(502, "upstream_error", e.why)
+    }
+}

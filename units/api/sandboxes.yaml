@@ -1,0 +1,52 @@
+api: sandboxes
+base: /api/orchestration
+error_form: coded
+doc: The sandboxes with a record. This is the API for other programs, and docs/sandbox-orchestration.md is its contract.
+routes:
+  health:
+    get: /healthz
+    doc: Whether the orchestration runs, and how many records it has.
+    run: box.health
+    out: {ok: bool, ready: bool, service: str, tracked: int}
+  list:
+    get: /sandboxes
+    doc: Every sandbox, the newest first. It compares each record with podman.
+    run: box.sandboxes
+    out: {sandboxes: any}
+  create:
+    post: /sandboxes
+    doc: Asks for a sandbox. The answer comes at once, and the state says when it is ready.
+    status: 202
+    in:
+      image: {type: str, doc: Any image reference. Without one it is the desktop image., example: "sbox-headless:latest"}
+      repos: {type: any, doc: "A list of {url, ref}, at most 20."}
+      volumes: {type: any, doc: "A list of {type: volume, name, mount, mode} or {type: bind, path, mount, mode}, at most 16."}
+      resources: {type: any, doc: "{cpus, memory}, such as {\"cpus\": 4, \"memory\": \"2048M\"}."}
+      backref: {type: any, doc: "{system, kind, id, label, url} of what asks for it."}
+      network: {type: bool, doc: Only true works today.}
+      devices: {type: any, doc: A list of devices of this machine.}
+    run: box.sandbox_create
+    errors:
+      invalid_json: {status: 400, message: The body is no JSON.}
+      unknown_field: {status: 400, message: The body has a field that does not exist., fix: "`details.fields` names them."}
+      invalid_field: {status: 400, message: A field is wrong., fix: "`details.errors` names every one."}
+    out: any
+  sandbox:
+    get: /sandboxes/{id}
+    doc: One sandbox with its limits, its token and every change of its state.
+    in:
+      id: {type: str}
+    run: box.sandbox
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+    out: any
+  destroy:
+    delete: /sandboxes/{id}
+    doc: Stops and removes a sandbox. Its volumes stay.
+    in:
+      id: {type: str}
+    run: box.sandbox_delete
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      upstream_error: {status: 502, message: What podman said.}
+    out: {id: str, state: str, volumes: any}

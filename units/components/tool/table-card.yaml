@@ -1,0 +1,39 @@
+component: table-card
+group: Tool
+doc: One table in the diagram of the schema.
+width: 260px
+props:
+  table: {type: obj, required: true, doc: "From /api/db/schema: {name, rows, columns, issues}."}
+  selected: {type: bool}
+  column: {type: str, doc: The column that is selected.}
+  gaps: {type: num, default: 0, doc: How many differences there are to the database.}
+emits:
+  pick: The table.
+  column: "{name}"
+on:
+  pick: emit pick
+  column(n): "emit column {name: n}"
+template: |
+  <div class="card {selected ? 'on' : ''}">
+    <button type="button" class="head" @click="pick"><i class="ph ph-table"/><b>{table.name}</b><span :if="gaps" class="gap" title="Differences to the database">{gaps}</span><span class="n">{table.rows}</span></button>
+    <button :for="c in table.columns" :key="c.name" type="button" class="col {selected && column == c.name ? 'on' : ''}" title={c.doc} @click="column(c.name)">
+      <i class="ph ph-{c.pk ? 'key' : c.ref ? 'arrow-bend-up-right' : 'dot-outline'} {c.pk ? 'pk' : c.ref ? 'fk' : ''}"/><span>{c.name}</span><em>{c.type}{c.not_null || c.pk ? '' : '?'}</em>
+    </button>
+  </div>
+css: |
+  .card { width: 260px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--panel); overflow: hidden; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+  .card.on { border-color: var(--accent); }
+  .head { display: flex; align-items: center; gap: 7px; width: 100%; height: 34px; padding: 0 10px; border: 0; border-bottom: 1px solid var(--border); background: var(--panel-2); font-size: 13px; cursor: pointer; }
+  .n { margin-left: auto; color: var(--gray-dim); font-size: 11px; }
+  .gap { background: var(--pastel-amber); color: #201a05; font-size: 10.5px; font-weight: 700; border-radius: 999px; padding: 0 6px; }
+  .col { display: flex; align-items: center; gap: 7px; width: 100%; height: 24px; padding: 0 10px; border: 0; background: transparent; font: 12px var(--mono); cursor: pointer; text-align: left; }
+  .col:hover { background: var(--panel-2); }
+  .col.on { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+  .col .ph { color: var(--gray-dim); font-size: 12px; }
+  .col .pk { color: var(--pastel-amber); }
+  .col .fk { color: var(--accent); }
+  em { margin-left: auto; font-style: normal; color: var(--gray-dim); font-size: 11px; }
+states:
+  - {name: Plain, props: {table: {name: runs, rows: 3, columns: [{name: id, type: int, pk: true}, {name: job_id, type: int, ref: jobs.id, not_null: true}, {name: error, type: text}]}}}
+  - {name: Column selected, props: {selected: true, column: job_id, table: {name: runs, rows: 3, columns: [{name: id, type: int, pk: true}, {name: job_id, type: int, ref: jobs.id, not_null: true}]}}}
+  - {name: Has gaps, props: {gaps: 2, table: {name: runs, rows: 3, columns: [{name: id, type: int, pk: true}]}}}

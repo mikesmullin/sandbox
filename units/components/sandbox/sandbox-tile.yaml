@@ -1,0 +1,63 @@
+component: sandbox-tile
+group: Sandboxes
+doc: One sandbox on the wall. A click opens it. The first click on the bin arms it, and the second one destroys the sandbox.
+width: 300px
+props:
+  box: {type: obj, required: true, doc: "One of GET /api/orchestration/sandboxes."}
+  now: {type: any, doc: What time it is.}
+  confirm: {type: bool, doc: The bin is armed at first.}
+  busy: {type: bool, doc: It is being destroyed.}
+emits:
+  drop: "{id}, from the second click on the bin."
+state:
+  armed: "=confirm"
+derive:
+  desk: "box.kind == 'headed'"
+  shows: "desk && box.state != 'stopped' && box.state != 'error'"
+  open: "box.state == 'ready' && desk && !busy"
+  why: "busy ? 'It is being destroyed…' : box.state == 'error' ? (box.error.message ?? 'It did not start.') : box.state == 'stopped' ? 'It is stopped.' : box.state == 'ready' ? 'A shell without a desktop' : 'It is starting…'"
+  notes: "filter([len(box.repos) ? len(box.repos) + (len(box.repos) == 1 ? ' repository' : ' repositories') : '', len(box.volumes) ? plural(len(box.volumes), 'mount') : ''], n => n != '')"
+on:
+  bin: |
+    when armed: emit drop {id: box.id}
+    set armed = !armed
+  calm: set armed = false
+template: |
+  <article class="sbt {busy ? 'is-busy' : ''}">
+    <a class="sbt-pic" href="/?box={box.id}" aria-label="Open {box.id}"><DesktopView :if="shows" id={box.id} ready={open} why={why}/><span :if="!shows" class="sbt-strip"><i class="ph ph-{box.state == 'error' ? 'warning' : desk ? 'desktop' : 'terminal-window'}"/>{why}</span><span class="sbt-go"><i class="ph ph-{open ? 'cursor-click' : 'arrow-right'}"/>{open ? 'Take control' : 'Open'}</span></a>
+    <div class="sbt-foot">
+      <div class="sbt-text"><b>{box.id}</b><small>{box.image}</small></div>
+      <StateDot state={box.state}/>
+    </div>
+    <div class="sbt-foot is-low">
+      <small>{ago(box.createdAt, now)}{len(notes) ? ' · ' + join(notes, ' · ') : ''}</small>
+      <button type="button" class="sbt-bin {armed ? 'is-armed' : ''}" disabled={busy} title={armed ? 'Click again to destroy it, with everything in it' : 'Destroy this sandbox'} aria-label={armed ? 'Click again to destroy it' : 'Destroy this sandbox'} @click="bin" @focusout="calm"><i class="ph ph-trash"/><span :if="armed">Destroy?</span></button>
+    </div>
+  </article>
+css: |
+  .sbt { min-width: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--panel); }
+  .sbt:hover { border-color: var(--line-2); }
+  .sbt.is-busy { opacity: .6; }
+  .sbt-pic { position: relative; display: block; }
+  .sbt-pic:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .sbt-go { position: absolute; z-index: 2; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px; background: var(--panel-2); color: var(--text); font-size: 12.5px; opacity: 0; transition: opacity .13s; }
+  .sbt-pic:hover .sbt-go, .sbt-pic:focus-visible .sbt-go { opacity: 1; }
+  .sbt-strip { display: flex; align-items: center; gap: 10px; min-height: 64px; padding: 12px; background: #0b0b0d; color: var(--gray-dim); font-size: 12.5px; }
+  .sbt-strip .ph { font-size: 22px; }
+  .sbt-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px 0; }
+  .sbt-foot.is-low { padding: 4px 6px 6px 12px; }
+  .sbt-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .sbt-text b { font: 600 13px var(--mono); }
+  .sbt-text small, .is-low small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gray-dim); font-size: 12px; }
+  .sbt-bin { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border: 0; border-radius: 6px; background: none; color: var(--gray-dim); font-size: 12.5px; cursor: pointer; }
+  .sbt-bin:hover { background: var(--panel-2); color: var(--text); }
+  .sbt-bin.is-armed { background: color-mix(in srgb, var(--pastel-red) 16%, transparent); color: var(--pastel-red); }
+  .sbt-bin:disabled { opacity: .5; cursor: default; }
+states:
+  - {name: Desktop, props: {now: "2026-01-05T12:10:00Z", box: {"id":"1a2b3c4d5e6f","kind":"headed","image":"sbox-desktop:latest","state":"ready","error":null,"repos":[{"url":"x"}],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}
+  - {name: Starting, props: {box: {"id":"1a2b3c4d5e6f","kind":"headed","image":"sbox-desktop:latest","state":"starting","error":null,"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}
+  - {name: Shell, props: {box: {"id":"1a2b3c4d5e6f","kind":"headless","image":"sbox-headless:latest","state":"ready","error":null,"repos":[],"volumes":[{},{}],"createdAt":"2026-01-05T12:00:00Z"}}}
+  - {name: Stopped, props: {box: {"id":"1a2b3c4d5e6f","kind":"headed","image":"sbox-desktop:latest","state":"stopped","error":null,"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}
+  - {name: Failed, props: {box: {"id":"1a2b3c4d5e6f","kind":"headed","image":"sbox-desktop:latest","state":"error","error":{"code":"create_failed","message":"There is no such image."},"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}
+  - {name: Bin is armed, props: {confirm: true, box: {"id":"1a2b3c4d5e6f","kind":"headless","image":"sbox-desktop:latest","state":"ready","error":null,"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}
+  - {name: Is being destroyed, props: {busy: true, box: {"id":"1a2b3c4d5e6f","kind":"headed","image":"sbox-desktop:latest","state":"ready","error":null,"repos":[],"volumes":[],"createdAt":"2026-01-05T12:00:00Z"}}}

@@ -1,0 +1,107 @@
+namespace sbox
+
+pub struct World {
+    pub dir: str
+    pub heap: vein.Heap
+    pub tables: Vec<Table>
+    pub apis: Vec<Api>
+    pub routes: Vec<Route>
+    pub broken: Vec<(str, str)>
+}
+
+pub fn unit_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.fs_ops.walk_dir(dir) ?? [] { if e.path.ends_with(".yaml") { out.push(if e.path.starts_with(dir) { e.path.clone() } else { "$dir/${e.path}" }) } }
+    out.sort()
+    out
+}
+
+pub fn stamp(paths: Vec<str>) -> u64 needs { std.sys.Fs } {
+    let h: u64 = 7
+    for p in paths {
+        let t = match (try std.sys.Fs.stat(p)) { .Ok(s) => s.modified.ns.to_u64() ^ (s.len << 40), .Err(_) => 0 }
+        h = vein.hash_mix(h, vein.hash_mix(vein.hash_bytes(3, p), t))
+    }
+    h
+}
+
+pub fn is_server_unit(path: str) -> bool { path.contains("/tables/") || path.contains("/api/") }
+
+pub fn World.load(dir: str) -> World needs { std.sys.Fs } {
+    let w = World { dir: dir.clone(), heap: vein.Heap.new(), tables: [], apis: [], routes: [], broken: [] }
+    for path in unit_files(dir) {
+        if !is_server_unit(path) { continue }
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let unit = w.heap.yaml(text) catch { e => { w.broken.push((path.clone(), e.why)); continue } }
+        if w.heap.has(unit, "table") { w.tables.push(read_table(w.heap, unit, path)) }
+        else if w.heap.has(unit, "api") {
+            w.apis.push(Api { base: w.heap.field_str(unit, "base"), errors: w.heap.field_str(unit, "error_form") })
+            for r in read_api(w.heap, unit, path) { w.routes.push(r.clone()) }
+        }
+        else { w.broken.push((path.clone(), "is no table and no api")) }
+    }
+    check_refs(w.heap, mut w.tables)
+    cast_routes(w.heap, w.tables, mut w.routes)
+    w
+}
+
+pub fn issue_val(mut h: vein.Heap, i: vein.Issue) -> vein.Val {
+    let row: Vec<vein.Val> = [h.str("level"), h.str(if i.level == .Error { "error" } else { "warning" }), h.str("at"), h.str(i.at), h.str("why"), h.str(i.why)]
+    h.obj(row)
+}
+
+priv fn unit_kind(path: str) -> str { if path.contains("/pages/") { "page" } else if path.contains("/collections/") { "collection" } else { "component" } }
+
+priv fn with_issues(mut h: vein.Heap, unit: vein.Val, path: str, found: Vec<vein.Issue>) -> vein.Val {
+    let issues: Vec<vein.Val> = []
+    for x in found { issues.push(issue_val(mut h, x)) }
+    let (fk, fv, ik, iv) = (h.str("file"), h.str(path), h.str("issues"), h.list(issues))
+    let u = h.with(unit, fk, fv)
+    h.with(u, ik, iv)
+}
+
+pub fn bundle(w: World) -> str needs { std.sys.Fs } {
+    let h = vein.Heap.new()
+    let lib = vein.Lib.new()
+    for n in vein.PAGE_NAMES { let _ = lib.code.sym(n) }
+    let paths: Vec<str> = []
+    let sets: Vec<(str, vein.Val)> = []
+    for path in unit_files(w.dir) {
+        if is_server_unit(path) { continue }
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let name = path.split("/")[path.split("/").len() - 1].replace(".yaml", "")
+        let unit = match (try h.yaml(text)) {
+            .Ok(v) => v,
+            .Err(e) => { let kind = unit_kind(path); let row: Vec<vein.Val> = [h.str(kind), h.str(name), h.str("template"), h.str("<i/>"), h.str("broken"), h.str(e.why)]; h.obj(row) },
+        }
+        if h.has(unit, "collection") { sets.push((path.clone(), unit)); continue }
+        lib.add(mut h, unit)
+        paths.push(path.clone())
+    }
+    lib.check(h)
+    for i in 0..lib.units.len() {
+        let missing: Vec<vein.Issue> = []
+        for x in lib.units[i].on { for s in x.body {
+            if s.what == .Call && !s.name.is_empty() && !w.routes.any({ r => r.id() == s.name }) { missing.push(vein.Issue { level: .Error, at: "on.${x.name}", why: "the API has no operation `${s.name}`" }) }
+        } }
+        for m in missing { lib.units[i].issues.push(m.clone()) }
+    }
+    let units: Vec<vein.Val> = []
+    for i in 0..lib.units.len() {
+        let u = with_issues(mut h, lib.units[i].json, paths[i], lib.units[i].issues)
+        units.push(u)
+    }
+    for (path, unit) in sets { let u = with_issues(mut h, unit, path, lib.check_collection(h, unit)); units.push(u) }
+    let ops: Vec<vein.Val> = []
+    for r in w.routes {
+        let ins: Vec<vein.Val> = []
+        for x in r.inputs { ins.push(h.str(x.name)); ins.push(h.str(x.at)) }
+        let row: Vec<vein.Val> = [h.str("method"), h.str(r.verb), h.str("path"), h.str(r.path), h.str("in"), h.obj(ins)]
+        ops.push(h.str(r.id()))
+        ops.push(h.obj(row))
+    }
+    let rev = std.text.fmt_hex_u64(stamp(unit_files(w.dir)), 1)
+    let all: Vec<vein.Val> = [h.str("rev"), h.str(rev), h.str("units"), h.list(units), h.str("ops"), h.obj(ops)]
+    let o = h.obj(all)
+    h.json_str(o)
+}

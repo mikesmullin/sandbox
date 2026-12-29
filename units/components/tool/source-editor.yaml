@@ -1,0 +1,38 @@
+component: source-editor
+group: Tool
+doc: The YAML of a unit. What is saved is in every open page at once.
+width: 380px
+props:
+  file: {type: str, required: true}
+  text: {type: str, required: true}
+  error: {type: str, doc: Why the last text was refused.}
+emits:
+  save: "{file, text}"
+state:
+  draft: null
+derive:
+  changed: "draft != null && draft != text"
+on:
+  type: set draft = event.value
+  undo: set draft = null
+  save: "when changed: emit save {file, text: draft}"
+  key: "when event.key == 's' && event.ctrl && changed: emit save {file, text: draft}"
+template: |
+  <div class="editor">
+    <div class="head"><span class="file">{file}</span><button :if="changed" type="button" @click="undo">Undo</button><button type="button" class="save" disabled={!changed} @click="save">Save</button></div>
+    <textarea spellcheck="false" value={draft ?? text} @input="type" @keydown="key"></textarea>
+    <p :if="error" class="error">{error}</p>
+  </div>
+css: |
+  .editor { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  .head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; }
+  .file { font-family: var(--mono); color: var(--muted); margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
+  button { border: 1px solid var(--border); background: transparent; border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+  .save { background: var(--accent); border-color: var(--accent); color: #0b0b14; font-weight: 600; }
+  .save:disabled { opacity: .35; cursor: default; }
+  textarea { width: 100%; height: 460px; resize: vertical; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font: 11.5px/1.55 var(--mono); white-space: pre; tab-size: 2; }
+  textarea:focus { outline: 1px solid var(--accent); }
+  .error { margin: 0; color: var(--pastel-red); font-size: 12px; }
+states:
+  - {name: Saved, props: {file: units/tables/repos.yaml, text: "table: repos\ncolumns:\n  id: {type: text, pk: true}"}}
+  - {name: Refused, props: {file: units/tables/repos.yaml, text: "table: repos", error: This is no YAML.}}

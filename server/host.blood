@@ -1,0 +1,201 @@
+namespace sbox
+
+const CORE_FUNS: [str; 9] = ["db.schema", "db.rows", "db.query", "api.list", "units.source", "units.save", "reviews.list", "reviews.add", "reviews.close"]
+
+pub fn is_host_fun(name: str) -> bool { CORE_FUNS.any({ f => f == name }) || sbox.box.is_box_fun(name) }
+
+const MOST: u64 = 500
+
+pub fn arg(h: vein.Heap, args: Vec<(str, vein.Val)>, name: str) -> vein.Val { match args.find({ a => a.0 == name }) { .Some(a) => a.1, .None => vein.Val.Null } }
+pub fn arg_str(h: vein.Heap, args: Vec<(str, vein.Val)>, name: str) -> str { h.text_of(arg(h, args, name)) }
+
+pub fn pack(mut h: vein.Heap, pairs: Vec<(str, vein.Val)>) -> vein.Val {
+    let row: Vec<vein.Val> = []
+    for (k, v) in pairs { row.push(h.str(k)); row.push(v) }
+    h.obj(row)
+}
+
+priv fn issues_val(mut h: vein.Heap, issues: Vec<vein.Issue>) -> vein.Val { let all = [issue_val(mut h, i) for i in issues]; h.list(all) }
+
+pub fn World.call(w: World, name: str, mut h: vein.Heap, args: Vec<(str, vein.Val)>) -> vein.Val needs { Data, std.sys.Fs } fails { Stop } {
+    match name {
+        "db.schema" => w.db_schema(mut h) catch { e => fail Stop.Broken { why: e.why() } },
+        "db.rows" => w.db_rows(mut h, args)?,
+        "db.query" => w.db_query(mut h, arg_str(h, args, "sql"))?,
+        "api.list" => w.api_list(mut h),
+        "units.source" => { let file = w.known(arg_str(h, args, "file"))?; let text = std.sys.Fs.read_text(file) ?? ""; let v = h.str(text); pack(mut h, [("text", v)]) },
+        "units.save" => w.save(mut h, args)?,
+        "reviews.list" => w.reviews(mut h),
+        "reviews.add" => w.review_add(mut h, args)?,
+        "reviews.close" => w.review_close(mut h, args)?,
+        _ => fail Stop.Broken { why: "no such host function" },
+    }
+}
+
+priv fn World.db_schema(w: World, mut h: vein.Heap) -> vein.Val needs { Data } fails { DbError } {
+    let gaps = drift(w.tables)?
+    let tables: Vec<vein.Val> = []
+    for t in w.tables {
+        let count = try rows_of("SELECT count(*) FROM ${quote(t.name)}", [])
+        let rows = match count { .Ok(r) => from_sql(mut h, r.items[0][0]), .Err(_) => vein.Val.Null }
+        let unit = w.heap.copy_into(t.unit, mut h)
+        let ddl = t.ddl()
+        for x in t.indexes { ddl.push(";\n${t.index_ddl(x)}") }
+        let columns: Vec<vein.Val> = []
+        let spec = h.field(unit, "columns")
+        for i in 0..spec.len() {
+            let (k, name) = (h.str("name"), h.key_at(spec, i))
+            columns.push(h.with(h.val_at(spec, i), k, name))
+        }
+        let from: Vec<vein.Val> = []
+        for o in w.tables {
+            let cs = w.heap.field(o.unit, "columns")
+            for i in 0..cs.len() { if w.heap.field_str(w.heap.val_at(cs, i), "ref").starts_with("${t.name}.") { from.push(h.str("${o.name}.${w.heap.text_of(w.heap.key_at(cs, i))}")) } }
+        }
+        let fields: Vec<(str, vein.Val)> = [
+            ("name", h.str(t.name)), ("file", h.str(t.file)), ("doc", h.field(unit, "doc")), ("group", h.field(unit, "group")), ("columns", h.list(columns)), ("indexes", h.field(unit, "indexes")),
+            ("used_by", h.list(from)), ("level", vein.Val.of_u64(level(w.heap, w.tables, t.name))), ("rows", rows), ("ddl", h.str("$ddl;")), ("issues", issues_val(mut h, t.issues)),
+        ]
+        tables.push(pack(mut h, fields))
+    }
+    let gap_rows: Vec<vein.Val> = []
+    for g in gaps { let f: Vec<(str, vein.Val)> = [("table", h.str(g.table)), ("what", h.str(g.what)), ("sql", h.str(g.sql)), ("safe", vein.Val.Bool(g.safe))]; gap_rows.push(pack(mut h, f)) }
+    let bad: Vec<vein.Val> = []
+    for (file, why) in w.broken { let f: Vec<(str, vein.Val)> = [("file", h.str(file)), ("why", h.str(why))]; bad.push(pack(mut h, f)) }
+    let all: Vec<(str, vein.Val)> = [("tables", h.list(tables)), ("drift", h.list(gap_rows)), ("broken", h.list(bad))]
+    pack(mut h, all)
+}
+
+priv fn World.db_rows(w: World, mut h: vein.Heap, args: Vec<(str, vein.Val)>) -> vein.Val needs { Data } fails { Stop } {
+    let want = arg_str(h, args, "table")
+    let .Some(t) = w.tables.find({ x => x.name == want }) else { fail Stop.Refused { code: "table_missing" } }
+    let params: Vec<bsqlite.OwnedVal> = []
+    let text = "FROM ${quote(t.name)}"
+    let find = arg_str(h, args, "find")
+    if !find.is_empty() {
+        let any: Vec<str> = []
+        for c in t.columns { any.push("CAST(${quote(c.name)} AS TEXT) LIKE ? ESCAPE '!'"); params.push(bsqlite.OwnedVal.text("%${find.replace("!", "!!").replace("%", "!%").replace("_", "!_")}%")) }
+        text.push(" WHERE ${std.text.join(any, " OR ")}")
+    }
+    let total = match (try rows_of("SELECT count(*) $text", params)) { .Ok(r) => from_sql(mut h, r.items[0][0]), .Err(e) => fail Stop.Broken { why: e.why() } }
+    let sort = arg_str(h, args, "sort")
+    if t.columns.any({ c => c.name == sort }) { text.push(" ORDER BY ${quote(sort)}${if h.truthy(arg(h, args, "desc")) { " DESC" } else { "" }}") }
+    text.push(" LIMIT ? OFFSET ?")
+    params.push(to_sql(h, arg(h, args, "limit")))
+    params.push(to_sql(h, arg(h, args, "offset")))
+    let rows = rows_of("SELECT * $text", params) catch { e => fail Stop.Broken { why: e.why() } }
+    grid(mut h, rows, total)
+}
+
+priv fn grid(mut h: vein.Heap, rows: Rows, total: vein.Val) -> vein.Val {
+    let columns = [h.str(c) for c in rows.columns]
+    let list: Vec<vein.Val> = []
+    for r in rows.items { let cells: Vec<vein.Val> = []; for v in r { cells.push(from_sql(mut h, v)) }; list.push(h.list(cells)) }
+    let all: Vec<(str, vein.Val)> = [("columns", h.list(columns)), ("rows", h.list(list)), ("total", total)]
+    pack(mut h, all)
+}
+
+priv fn World.db_query(_w: World, mut h: vein.Heap, text: str) -> vein.Val needs { Data } fails { Stop } {
+    let s = text.trim().clone()
+    while s.ends_with(";") { s = s[0..s.len() - 1].trim().clone() }
+    let rows = rows_of("SELECT * FROM (\n$s\n) LIMIT ${MOST + 1}", []) catch { _ => fail Stop.Refused { code: "query_refused" } }
+    let more = rows.items.len() > MOST
+    if more { rows.items.truncate(MOST) }
+    let total = vein.Val.of_u64(rows.items.len())
+    let out = grid(mut h, rows, total)
+    let k = h.str("more")
+    h.with(out, k, vein.Val.Bool(more))
+}
+
+priv fn World.api_list(w: World, mut h: vein.Heap) -> vein.Val {
+    let list: Vec<vein.Val> = []
+    for r in w.routes {
+        let unit = r.heap.copy_into(r.unit, mut h)
+        let ins: Vec<vein.Val> = []
+        for x in r.inputs {
+            let spec = r.heap.copy_into(x.spec, mut h)
+            let f: Vec<(str, vein.Val)> = [
+                ("name", h.str(x.name)), ("at", h.str(x.at)), ("type", h.str(x.ty)), ("required", vein.Val.Bool(x.required)), ("doc", h.field(spec, "doc")), ("default", h.field(spec, "default")),
+                ("options", h.field(spec, "options")), ("min", h.field(spec, "min")), ("max", h.field(spec, "max")), ("example", h.field(spec, "example")),
+            ]
+            ins.push(pack(mut h, f))
+        }
+        let errors: Vec<vein.Val> = []
+        if !r.inputs.is_empty() { errors.push(failure_val(mut h, "validation_failed", 400, "An input is missing or wrong. `issues` names each one.", "Correct the fields in `issues`.")) }
+        for e in r.failures { errors.push(failure_val(mut h, e.code, e.status, e.message, e.fix)) }
+        let f: Vec<(str, vein.Val)> = [
+            ("id", h.str(r.id())), ("api", h.str(r.api)), ("name", h.str(r.name)), ("file", h.str(r.file)), ("method", h.str(r.verb)), ("path", h.str(r.path)), ("doc", h.field(unit, "doc")),
+            ("in", h.list(ins)), ("out", h.field(unit, "out")), ("errors", h.list(errors)), ("sql", h.field(unit, "sql")), ("run", h.field(unit, "run")), ("check", h.field(unit, "check")), ("set", h.field(unit, "set")),
+            ("guard", h.field(unit, "guard")), ("parts", h.field(unit, "parts")), ("touches", h.field(unit, "touches")), ("status", vein.Val.of_u64(r.status.to_u64())), ("issues", issues_val(mut h, r.issues)),
+        ]
+        list.push(pack(mut h, f))
+    }
+    let tables: Vec<(str, vein.Val)> = []
+    for t in w.tables { tables.push((t.name.clone(), w.heap.copy_into(w.heap.field(t.unit, "columns"), mut h))) }
+    let shapes = pack(mut h, tables)
+    let all: Vec<(str, vein.Val)> = [("routes", h.list(list)), ("tables", shapes)]
+    pack(mut h, all)
+}
+
+priv fn failure_val(mut h: vein.Heap, code: str, status: u16, message: str, fix: str) -> vein.Val {
+    let f: Vec<(str, vein.Val)> = [("code", h.str(code)), ("status", vein.Val.of_u64(status.to_u64())), ("message", h.str(message)), ("fix", h.str(fix))]
+    pack(mut h, f)
+}
+
+priv fn World.known(w: World, file: str) -> str needs { std.sys.Fs } fails { Stop } {
+    if !unit_files(w.dir).contains(file) { fail Stop.Refused { code: "unit_missing" } }
+    file.clone()
+}
+
+priv fn World.save(w: World, mut h: vein.Heap, args: Vec<(str, vein.Val)>) -> vein.Val needs { std.sys.Fs } fails { Stop } {
+    let file = w.known(arg_str(h, args, "file"))?
+    let text = arg_str(h, args, "text")
+    let unit = h.yaml(text) catch { _ => fail Stop.Refused { code: "not_yaml" } }
+    let was = h.yaml(std.sys.Fs.read_text(file) ?? "") ?? vein.Val.Null
+    for kind in ["component", "page", "collection", "table", "api"] { if h.has(was, kind) && h.field_str(unit, kind) != h.field_str(was, kind) { fail Stop.Refused { code: "renamed" } } }
+    std.sys.Fs.write_atomic(file, text) catch { e => fail Stop.Broken { why: "${e}" } }
+    pack(mut h, [("saved", vein.Val.Bool(true))])
+}
+
+priv fn review_file(file: str) -> str { "${file[0..file.len() - 5]}.review.json" }
+
+priv fn World.reviews(w: World, mut h: vein.Heap) -> vein.Val needs { std.sys.Fs } {
+    let all: Vec<vein.Val> = []
+    for file in unit_files(w.dir) {
+        let text = std.sys.Fs.read_text(review_file(file)) ?? continue
+        let list = h.parse(text) ?? continue
+        let (k, v) = (h.str("file"), h.str(file))
+        for i in 0..list.len() { all.push(h.with(h.at(list, i), k, v)) }
+    }
+    h.list(all)
+}
+
+priv fn write_reviews(h: vein.Heap, file: str, list: Vec<vein.Val>) needs { std.sys.Fs } fails { Stop } {
+    let lines = [h.json_str(v) for v in list]
+    let done = if lines.is_empty() { try std.sys.Fs.remove(review_file(file)) } else { try std.sys.Fs.write_atomic(review_file(file), "[\n${std.text.join(lines, ",\n")}\n]\n") }
+    if done.err() is .Some(e) { fail Stop.Broken { why: "${e}" } }
+}
+
+priv fn read_reviews(mut h: vein.Heap, file: str) -> Vec<vein.Val> needs { std.sys.Fs } {
+    let list = h.parse(std.sys.Fs.read_text(review_file(file)) ?? "[]") ?? vein.Val.Null
+    [h.at(list, i) for i in 0..list.len()]
+}
+
+priv fn World.review_add(w: World, mut h: vein.Heap, args: Vec<(str, vein.Val)>) -> vein.Val needs { std.sys.Fs } fails { Stop } {
+    let file = w.known(arg_str(h, args, "file"))?
+    let list = read_reviews(mut h, file)
+    let one = pack(mut h, [("id", arg(h, args, "new_id")), ("at", arg(h, args, "at")), ("text", arg(h, args, "text")), ("made", arg(h, args, "now"))])
+    list.push(one)
+    write_reviews(h, file, list)?
+    one
+}
+
+priv fn World.review_close(w: World, mut h: vein.Heap, args: Vec<(str, vein.Val)>) -> vein.Val needs { std.sys.Fs } fails { Stop } {
+    let file = w.known(arg_str(h, args, "file"))?
+    let id = arg_str(h, args, "id")
+    let list = read_reviews(mut h, file)
+    let left = list.filter { v => h.field_str(v, "id") != id }
+    if left.len() == list.len() { fail Stop.Refused { code: "review_missing" } }
+    write_reviews(h, file, left)?
+    pack(mut h, [("closed", vein.Val.Bool(true))])
+}

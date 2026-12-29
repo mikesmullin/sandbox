@@ -1,0 +1,129 @@
+namespace sbox
+
+pub enum DbError { Unique, Foreign, Must { code: str }, Other { why: str } }
+
+pub fn DbError.why(e: DbError) -> str { match e { .Unique => "a unique value is taken", .Foreign => "a row that this one needs is missing", .Must { code } => "refused: $code", .Other { why } => why.clone() } }
+
+pub struct Rows { pub columns: Vec<str> = [], pub items: Vec<Vec<bsqlite.OwnedVal>> = [] }
+pub struct Step {
+    pub sql: str
+    pub params: Vec<bsqlite.OwnedVal> = []
+    pub must: str = ""
+}
+
+pub shareable service Data {
+    fn read(sql: str, params: Vec<bsqlite.OwnedVal>) -> Rows fails { DbError }
+    fn check(sql: str) fails { DbError }
+    fn write(steps: Vec<Step>) -> Rows fails { DbError }
+}
+
+priv linear struct Conn { open: Vec<bsqlite.Database>, writes: u64 }
+
+priv fn connect(path: str, checked: bool) -> std.sync.Shared<std.sync.Mutex<Conn>> needs { std.sys.Fs } fails { DbError } {
+    let db = try { if checked { bsqlite.Database.open_rw_trusted(path)? } else { bsqlite.Database.open_rw(path)? } } catch { e => fail DbError.Other { why: "${path}: ${bsqlite.error_text(e)}" } }
+    db.set_busy_timeout(std.time.millis(2_000))
+    for s in ["PRAGMA journal_mode = WAL", "PRAGMA synchronous = NORMAL", "PRAGMA foreign_keys = ON"] { let _ = (try db.exec(s)).ok() }
+    let open: Vec<bsqlite.Database> = Vec.new_linear()
+    open.push_linear(move db)
+    std.sync.Shared.new_mutex<Conn>(Conn { open: move open, writes: 0 })
+}
+
+priv fn close(move c: std.sync.Shared<std.sync.Mutex<Conn>>) needs { std.sys.Fs } {
+    std.sync.Shared.release_mutex_with(move c, { move s => let Conn { open, writes: _ } = move s; open.drain_with { move db => bsqlite.Database.close(move db) } })
+}
+
+priv fn why(db: bsqlite.Database, e: bsqlite.Error) -> DbError {
+    if e is .Constraint {
+        match db.last_constraint_kind() {
+            .Some(.Unique) | .Some(.PrimaryKey) => return .Unique,
+            .Some(.ForeignKey) => return .Foreign,
+            .Some(k) => return .Other { why: "constraint: ${k}" },
+            .None => {},
+        }
+    }
+    .Other { why: bsqlite.error_text(e) }
+}
+
+priv fn rows_from(set: bsqlite.RowSet) -> Rows {
+    let out = Rows { columns: [c.name.clone() for c in set.columns] }
+    for i in 0..set.len() {
+        let row: Vec<bsqlite.OwnedVal> = []
+        for k in 0..set.columns.len() { row.push(set.rows[i].vals[k].clone()) }
+        out.items.push(row)
+    }
+    out
+}
+
+priv fn has_rows(sql: str) -> bool { let s = std.text.ascii_lower_str(sql); s.contains("returning") || s.trim().starts_with("select") || s.trim().starts_with("with") }
+
+pub layer SqliteData(path: str): Data needs { std.sys.Fs, std.sys.Clock } fails { DbError } {
+    let writer: std.sync.Shared<std.sync.Mutex<Conn>> = connect(path, false)?
+    defer close(move writer)
+    let r0: std.sync.Shared<std.sync.Mutex<Conn>> = connect(path, true)?
+    defer close(move r0)
+    let r1: std.sync.Shared<std.sync.Mutex<Conn>> = connect(path, true)?
+    defer close(move r1)
+    let r2: std.sync.Shared<std.sync.Mutex<Conn>> = connect(path, true)?
+    defer close(move r2)
+
+    fn read(sql: str, params: Vec<bsqlite.OwnedVal>) -> Rows fails { DbError } {
+        if read_try(r0, sql, params)? is .Some(rows) { return rows }
+        if read_try(r1, sql, params)? is .Some(rows) { return rows }
+        std.sync.Shared.with_mutex(r2, { mut c => read_on(mut c, sql, params)? })
+    }
+    fn check(sql: str) fails { DbError } { std.sync.Shared.with_mutex(writer, { mut c => check_on(mut c, sql)? }) }
+    fn write(steps: Vec<Step>) -> Rows fails { DbError } {
+        let done = std.sync.Shared.with_mutex(writer, { mut c => write_on(mut c, steps, std.sys.Clock.wall().ns)? })
+        let due = std.sync.Shared.with_mutex(writer, { mut c => c.writes += 1; if c.writes >= FOLD_AFTER { c.writes = 0; true } else { false } })
+        if due { fold(writer, r0, r1, r2) }
+        done
+    }
+}
+
+const FOLD_AFTER: u64 = 1_000
+
+priv fn fold(writer: std.sync.Shared<std.sync.Mutex<Conn>>, r0: std.sync.Shared<std.sync.Mutex<Conn>>, r1: std.sync.Shared<std.sync.Mutex<Conn>>, r2: std.sync.Shared<std.sync.Mutex<Conn>>) needs { std.sys.Fs } {
+    std.sync.Shared.with_mutex(r0, { mut a => std.sync.Shared.with_mutex(r1, { mut b => std.sync.Shared.with_mutex(r2, { mut c => std.sync.Shared.with_mutex(writer, { mut w =>
+        leave_place(mut a)
+        leave_place(mut b)
+        leave_place(mut c)
+        let _ = (try w.open[0].exec("PRAGMA wal_checkpoint(TRUNCATE)")).ok()
+    }) }) }) })
+}
+
+priv fn leave_place(mut c: Conn) needs { std.sys.Fs } { let _ = (try c.open[0].exec("PRAGMA wal_checkpoint(PASSIVE)")).ok() }
+
+priv fn read_try(c: std.sync.Shared<std.sync.Mutex<Conn>>, sql: str, params: Vec<bsqlite.OwnedVal>) -> Option<Rows> needs { std.sys.Fs } fails { DbError } {
+    std.sync.Shared.try_with_mutex(c, { mut s => read_on(mut s, sql, params)? })
+}
+
+priv fn read_on(mut c: Conn, sql: str, params: Vec<bsqlite.OwnedVal>) -> Rows needs { std.sys.Fs } fails { DbError } {
+    let set = c.open[0].query_params(sql, params.view_of()) catch { e => fail why(c.open[0], e) }
+    rows_from(set)
+}
+
+priv fn check_on(mut c: Conn, sql: str) needs { std.sys.Fs } fails { DbError } {
+    let s = c.open[0].prepare(sql) catch { e => fail why(c.open[0], e) }
+    end(move s, mut c.open[0])
+}
+
+priv fn end(move s: bsqlite.Statement, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    match bsqlite.Statement.finish(move s, mut db) { .Closed => {}, .Failed(_) => {}, .WrongOwner(still) => end(move still, mut db) }
+}
+
+priv fn write_on(mut c: Conn, steps: Vec<Step>, wall_ns: i64) -> Rows needs { std.sys.Fs } fails { DbError } {
+    c.open[0].set_clock_wall_ns(wall_ns)
+    let _ = c.open[0].exec("BEGIN IMMEDIATE") catch { e => fail why(c.open[0], e) }
+    errdefer { let _ = (try c.open[0].exec("ROLLBACK")).ok() }
+    let last = Rows {}
+    for s in steps {
+        if !s.must.is_empty() {
+            let set = c.open[0].query_params(s.sql, s.params.view_of()) catch { e => fail why(c.open[0], e) }
+            if set.len() == 0 { fail DbError.Must { code: s.must.clone() } }
+        }
+        else if has_rows(s.sql) { let set = c.open[0].returning_params(s.sql, s.params.view_of()) catch { e => fail why(c.open[0], e) }; last = rows_from(set) }
+        else { let _ = c.open[0].exec_params(s.sql, s.params.view_of()) catch { e => fail why(c.open[0], e) }; last = Rows {} }
+    }
+    let _ = c.open[0].exec("COMMIT") catch { e => fail why(c.open[0], e) }
+    last
+}

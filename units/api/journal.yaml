@@ -1,0 +1,22 @@
+api: journal
+base: /api/journal
+error_form: text
+doc: What the MCP tools did.
+routes:
+  list:
+    get: ""
+    doc: The calls after a number, the oldest first, at most 500. Ask again with the last `seq` for more.
+    in:
+      after: {type: int, default: 0, doc: Only calls with a larger number.}
+    sql: SELECT coalesce(max(seq), 0) AS head FROM journal
+    parts:
+      entries: SELECT seq, at, tool, args, ok, summary, duration_ms AS "durationMs" FROM journal WHERE seq > :after ORDER BY seq LIMIT 500
+    one: true
+    out: {head: int, entries: [{seq: int, at: time, tool: str, args: json, ok: bool, summary: str, durationMs: int}]}
+  latest:
+    get: /latest
+    doc: The last calls, the newest first.
+    in:
+      limit: {type: int, min: 1, max: 500, default: 100}
+    sql: SELECT seq, at, tool, args, ok, summary, duration_ms FROM journal ORDER BY seq DESC LIMIT :limit
+    out: [journal]

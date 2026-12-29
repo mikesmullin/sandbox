@@ -1,0 +1,25 @@
+component: code-block
+group: Tool
+doc: Text as it is, with a button that copies it.
+width: 360px
+props:
+  text: {type: str, required: true}
+  title: {type: str}
+emits:
+  copy: "{text}"
+on:
+  copy: emit copy {text}
+template: |
+  <div class="code">
+    <div class="head"><span>{title}</span><button type="button" title="Copy" @click="copy"><i class="ph ph-copy"/></button></div>
+    <pre>{text}</pre>
+  </div>
+css: |
+  .code { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); overflow: hidden; }
+  .head { display: flex; align-items: center; justify-content: space-between; padding: 3px 4px 3px 10px; color: var(--gray-dim); font-size: 11px; border-bottom: 1px solid var(--line); min-height: 26px; }
+  button { border: 0; background: transparent; color: var(--gray-dim); cursor: pointer; padding: 3px 6px; }
+  button:hover { color: var(--text); }
+  pre { margin: 0; padding: 9px 11px; overflow: auto; max-height: 420px; font: 11.5px/1.55 var(--mono); white-space: pre; }
+states:
+  - {name: With title, props: {title: SQL, text: "SELECT *\nFROM sandboxes"}}
+  - {name: Bare, props: {text: "curl http://127.0.0.1:3000/api/orchestration/sandboxes"}}

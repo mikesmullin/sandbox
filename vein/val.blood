@@ -1,0 +1,366 @@
+namespace vein
+
+@derive(Copy)
+pub enum Val {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str { off: u32, len: u32 },
+    List { off: u32, len: u32 },
+    Obj { off: u32, len: u32 },
+}
+
+pub struct Heap {
+    pub text: std.bytes.Bytes
+    pub cells: Vec<Val>
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadJson { pub at: u64 }
+
+pub fn Heap.new() -> Heap { Heap { text: std.bytes.Bytes.new(), cells: [] } }
+
+pub fn Heap.size(h: Heap) -> u64 { h.text.len() + h.cells.len() * 16 }
+
+pub fn Heap.str(mut h: Heap, s: str) -> Val {
+    let off = h.text.len()
+    h.text.push_str(s)
+    Val.Str { off: off.to_u32(), len: (h.text.len() - off).to_u32() }
+}
+
+pub fn Heap.since(h: Heap, from: u64) -> Val { Val.Str { off: from.to_u32(), len: (h.text.len() - from).to_u32() } }
+
+pub fn Heap.raw(h: Heap, v: Val) -> [u8] from { h } {
+    match v {
+        .Str { off, len } => h.text.view_range(off.to_u64(), off.to_u64() + len.to_u64()),
+        _ => h.text.view_range(0, 0),
+    }
+}
+
+pub fn Heap.text_of(h: Heap, v: Val) -> str { std.text.from_utf8_lossy(h.raw(v)) }
+
+pub fn Heap.list(mut h: Heap, items: Vec<Val>) -> Val {
+    let off = h.cells.len()
+    for x in items { h.cells.push(x) }
+    Val.List { off: off.to_u32(), len: items.len().to_u32() }
+}
+
+pub fn Heap.obj(mut h: Heap, pairs: Vec<Val>) -> Val {
+    let off = h.cells.len()
+    for x in pairs { h.cells.push(x) }
+    Val.Obj { off: off.to_u32(), len: (pairs.len() / 2).to_u32() }
+}
+
+pub fn Val.len(v: Val) -> u64 {
+    match v { .Str { len, .. } => len.to_u64(), .List { len, .. } => len.to_u64(), .Obj { len, .. } => len.to_u64(), _ => 0 }
+}
+
+pub fn Heap.at(h: Heap, v: Val, i: u64) -> Val {
+    match v {
+        .List { off, len } => if i < len.to_u64() { h.cells[off.to_u64() + i] } else { Val.Null },
+        _ => Val.Null,
+    }
+}
+
+pub fn Heap.key_at(h: Heap, v: Val, i: u64) -> Val {
+    match v { .Obj { off, len } => if i < len.to_u64() { h.cells[off.to_u64() + i * 2] } else { Val.Null }, _ => Val.Null }
+}
+
+pub fn Heap.val_at(h: Heap, v: Val, i: u64) -> Val {
+    match v { .Obj { off, len } => if i < len.to_u64() { h.cells[off.to_u64() + i * 2 + 1] } else { Val.Null }, _ => Val.Null }
+}
+
+priv fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+pub fn Heap.get(h: Heap, v: Val, key: [u8]) -> Val {
+    match v {
+        .Obj { off, len } => {
+            let i = len.to_u64()
+            while i > 0 {
+                i -= 1
+                if same(h.raw(h.cells[off.to_u64() + i * 2]), key) { return h.cells[off.to_u64() + i * 2 + 1] }
+            }
+            Val.Null
+        },
+        _ => Val.Null,
+    }
+}
+
+pub fn Heap.field(h: Heap, v: Val, key: str) -> Val { h.get(v, key) }
+
+pub fn Heap.field_str(h: Heap, v: Val, key: str) -> str { h.text_of(h.get(v, key)) }
+
+pub fn Heap.has(h: Heap, v: Val, key: [u8]) -> bool {
+    for i in 0..v.len() { if v is .Obj { .. } && same(h.raw(h.key_at(v, i)), key) { return true } }
+    false
+}
+
+pub fn Heap.with(mut h: Heap, v: Val, key: Val, to: Val) -> Val {
+    let out: Vec<Val> = []
+    let done = false
+    if v is .Obj { len, .. } {
+        for i in 0..len.to_u64() {
+            let k = h.key_at(v, i)
+            out.push(k)
+            if same(h.raw(k), h.raw(key)) { out.push(to); done = true } else { out.push(h.val_at(v, i)) }
+        }
+    }
+    if !done { out.push(key); out.push(to) }
+    h.obj(out)
+}
+
+pub fn Heap.truthy(_h: Heap, v: Val) -> bool {
+    match v {
+        .Null => false,
+        .Bool(b) => b,
+        .Num(n) => n != 0.0 && n == n,
+        .Str { len, .. } => len > 0,
+        .List { len, .. } => len > 0,
+        .Obj { .. } => true,
+    }
+}
+
+pub fn is_it(a: Val, b: Val) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Num(x), .Num(y)) => x == y,
+        (.Str { off, len }, .Str { off: o, len: n }) => off == o && len == n,
+        (.List { off, len }, .List { off: o, len: n }) => off == o && len == n,
+        (.Obj { off, len }, .Obj { off: o, len: n }) => off == o && len == n,
+        _ => false,
+    }
+}
+
+pub fn Heap.eq(h: Heap, a: Val, b: Val) -> bool {
+    if is_it(a, b) { return true }
+    match a {
+        .Null => b is .Null,
+        .Bool(x) => if b is .Bool(y) { x == y } else { false },
+        .Num(x) => if b is .Num(y) { x == y } else { false },
+        .Str { .. } => b is .Str { .. } && same(h.raw(a), h.raw(b)),
+        .List { len, .. } => {
+            if !(b is .List { .. }) || b.len() != len.to_u64() { return false }
+            for i in 0..len.to_u64() { if !h.eq(h.at(a, i), h.at(b, i)) { return false } }
+            true
+        },
+        .Obj { len, .. } => {
+            if !(b is .Obj { .. }) || b.len() != len.to_u64() { return false }
+            for i in 0..len.to_u64() { if !h.eq(h.val_at(a, i), h.get(b, h.raw(h.key_at(a, i)))) { return false } }
+            true
+        },
+    }
+}
+
+pub fn Val.num(v: Val) -> f64 { match v { .Num(n) => n, .Bool(b) => if b { 1.0 } else { 0.0 }, _ => 0.0 } }
+pub fn Val.of_u64(n: u64) -> Val { Val.Num(n.to_f64()) }
+
+pub fn push_num(mut out: std.bytes.Bytes, n: f64) {
+    if n != n { out.push_str("null"); return }
+    if n < 9.0e15 && n > -9.0e15 && std.f64.floor(n) == n { out.push_i64(n.to_i64()); return }
+    out.push_str("$n")
+}
+
+pub fn Heap.show(h: Heap, v: Val, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => {},
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Num(n) => push_num(mut out, n),
+        .Str { .. } => out.push_bytes(h.raw(v)),
+        _ => h.json(v, mut out),
+    }
+}
+
+pub fn push_quoted(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_byte('"')
+    for b in s {
+        if b == '"' { out.push_str("\\\"") }
+        else if b == '\\' { out.push_str("\\\\") }
+        else if b == '\n' { out.push_str("\\n") }
+        else if b == '\r' { out.push_str("\\r") }
+        else if b == '\t' { out.push_str("\\t") }
+        else if b < 32 { out.push_str("\\u00"); out.push_hex(b.to_u64(), 2, .Lower) }
+        else { out.push_byte(b) }
+    }
+    out.push_byte('"')
+}
+
+pub fn Heap.json(h: Heap, v: Val, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Num(n) => push_num(mut out, n),
+        .Str { .. } => push_quoted(mut out, h.raw(v)),
+        .List { len, .. } => {
+            out.push_byte('[')
+            for i in 0..len.to_u64() {
+                if i > 0 { out.push_byte(',') }
+                h.json(h.at(v, i), mut out)
+            }
+            out.push_byte(']')
+        },
+        .Obj { len, .. } => {
+            out.push_byte('{')
+            for i in 0..len.to_u64() {
+                if i > 0 { out.push_byte(',') }
+                push_quoted(mut out, h.raw(h.key_at(v, i)))
+                out.push_byte(':')
+                h.json(h.val_at(v, i), mut out)
+            }
+            out.push_byte('}')
+        },
+    }
+}
+
+pub fn Heap.json_str(h: Heap, v: Val) -> str {
+    let out = std.bytes.Bytes.new()
+    h.json(v, mut out)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn Heap.copy_into(h: Heap, v: Val, mut to: Heap) -> Val {
+    match v {
+        .Str { .. } => {
+            let off = to.text.len()
+            to.text.push_bytes(h.raw(v))
+            to.since(off)
+        },
+        .List { len, .. } => {
+            let items: Vec<Val> = []
+            for i in 0..len.to_u64() { items.push(h.copy_into(h.at(v, i), mut to)) }
+            to.list(items)
+        },
+        .Obj { len, .. } => {
+            let items: Vec<Val> = []
+            for i in 0..len.to_u64() {
+                items.push(h.copy_into(h.key_at(v, i), mut to))
+                items.push(h.copy_into(h.val_at(v, i), mut to))
+            }
+            to.obj(items)
+        },
+        other => other,
+    }
+}
+
+@derive(Copy)
+priv struct Reader { at: u64, depth: u64 }
+
+pub fn Heap.parse(mut h: Heap, src: [u8]) -> Val fails { BadJson } {
+    let r = Reader { at: 0, depth: 0 }
+    let v = h.read(src, mut r)?
+    r.space(src)
+    if r.at != src.len() { fail BadJson { at: r.at } }
+    v
+}
+
+priv fn Reader.space(mut r: Reader, src: [u8]) {
+    while r.at < src.len() && (src[r.at] == ' ' || src[r.at] == '\n' || src[r.at] == '\t' || src[r.at] == '\r') { r.at += 1 }
+}
+
+priv fn Reader.word(mut r: Reader, src: [u8], w: str) fails { BadJson } {
+    let b: [u8] = w
+    if r.at + b.len() > src.len() || !same(src[r.at..r.at + b.len()], b) { fail BadJson { at: r.at } }
+    r.at += b.len()
+}
+
+priv fn Heap.read(mut h: Heap, src: [u8], mut r: Reader) -> Val fails { BadJson } {
+    r.space(src)
+    if r.at >= src.len() || r.depth > 100 { fail BadJson { at: r.at } }
+    let c = src[r.at]
+    if c == 'n' { r.word(src, "null")?; return Val.Null }
+    if c == 't' { r.word(src, "true")?; return Val.Bool(true) }
+    if c == 'f' { r.word(src, "false")?; return Val.Bool(false) }
+    if c == '"' { return h.read_str(src, mut r)? }
+    if c == '[' || c == '{' {
+        let object = c == '{'
+        let close: u8 = if object { '}' } else { ']' }
+        let items: Vec<Val> = []
+        r.at += 1
+        r.depth += 1
+        r.space(src)
+        if r.at < src.len() && src[r.at] == close { r.at += 1; r.depth -= 1; return if object { h.obj(items) } else { h.list(items) } }
+        while true {
+            if object {
+                r.space(src)
+                if r.at >= src.len() || src[r.at] != '"' { fail BadJson { at: r.at } }
+                items.push(h.read_str(src, mut r)?)
+                r.space(src)
+                r.word(src, ":")?
+            }
+            items.push(h.read(src, mut r)?)
+            r.space(src)
+            if r.at >= src.len() { fail BadJson { at: r.at } }
+            let next = src[r.at]
+            r.at += 1
+            if next == close { break }
+            if next != ',' { fail BadJson { at: r.at - 1 } }
+        }
+        r.depth -= 1
+        return if object { h.obj(items) } else { h.list(items) }
+    }
+    let from = r.at
+    while r.at < src.len() && ((src[r.at] >= '0' && src[r.at] <= '9') || src[r.at] == '-' || src[r.at] == '+' || src[r.at] == '.' || src[r.at] == 'e' || src[r.at] == 'E') { r.at += 1 }
+    if from == r.at { fail BadJson { at: from } }
+    let text = std.text.from_utf8_lossy(src[from..r.at])
+    let .Ok(n) = try std.num.parse_f64(text) else { fail BadJson { at: from } }
+    Val.Num(n)
+}
+
+priv fn hex4(src: [u8], at: u64) -> u32 fails { BadJson } {
+    if at + 4 > src.len() { fail BadJson { at } }
+    let n: u32 = 0
+    for i in 0..4 {
+        let c = src[at + i]
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { fail BadJson { at: at + i } }
+        n = n * 16 + d.to_u32()
+    }
+    n
+}
+
+priv fn Heap.read_str(mut h: Heap, src: [u8], mut r: Reader) -> Val fails { BadJson } {
+    let off = h.text.len()
+    r.at += 1
+    while true {
+        let from = r.at
+        while r.at < src.len() && src[r.at] != '"' && src[r.at] != '\\' { r.at += 1 }
+        if r.at >= src.len() { fail BadJson { at: from } }
+        h.text.push_bytes(src[from..r.at])
+        if src[r.at] == '"' { r.at += 1; break }
+        r.at += 1
+        if r.at >= src.len() { fail BadJson { at: from } }
+        let e = src[r.at]
+        r.at += 1
+        if e == 'n' { h.text.push_byte('\n') }
+        else if e == 't' { h.text.push_byte('\t') }
+        else if e == 'r' { h.text.push_byte('\r') }
+        else if e == 'b' { h.text.push_byte(8) }
+        else if e == 'f' { h.text.push_byte(12) }
+        else if e == 'u' {
+            let c = hex4(src, r.at)?
+            r.at += 4
+            if c >= 0xd800 && c < 0xdc00 && r.at + 6 <= src.len() && src[r.at] == '\\' && src[r.at + 1] == 'u' {
+                let low = hex4(src, r.at + 2)?
+                r.at += 6
+                c = if low >= 0xdc00 && low < 0xe000 { 0x10000 + (c - 0xd800) * 0x400 + (low - 0xdc00) } else { 0xfffd }
+            }
+            if c >= 0xd800 && c < 0xe000 { c = 0xfffd }
+            let _ = h.text.push_scalar(c)
+        }
+        else { h.text.push_byte(e) }
+    }
+    h.since(off)
+}
+
+@overflow(wrap)
+pub fn hash_bytes(seed: u64, s: [u8]) -> u64 {
+    let x = seed ^ 0xcbf29ce484222325
+    for b in s { x = (x ^ b.to_u64()) * 0x100000001b3 }
+    x
+}
+
+@overflow(wrap)
+pub fn hash_mix(a: u64, b: u64) -> u64 { ((a ^ b) * 0x9e3779b97f4a7c15) ^ (a >> 29) }

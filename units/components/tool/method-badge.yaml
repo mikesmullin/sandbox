@@ -1,0 +1,19 @@
+component: method-badge
+group: Tool
+props:
+  method: {type: enum, options: [GET, POST, PUT, PATCH, DELETE], required: true}
+doc: The method of a route.
+template: |
+  <span class="m m-{lower(method)}">{method}</span>
+css: |
+  .m { display: inline-block; min-width: 50px; text-align: center; padding: 1px 6px; border-radius: 4px; font: 700 10px/1.7 var(--mono); letter-spacing: .03em; }
+  .m-get { color: var(--pastel-green); background: color-mix(in srgb, var(--pastel-green) 14%, transparent); }
+  .m-post { color: var(--pastel-cyan); background: color-mix(in srgb, var(--pastel-cyan) 14%, transparent); }
+  .m-put, .m-patch { color: var(--pastel-amber); background: color-mix(in srgb, var(--pastel-amber) 14%, transparent); }
+  .m-delete { color: var(--pastel-red); background: color-mix(in srgb, var(--pastel-red) 14%, transparent); }
+states:
+  - {name: GET, props: {method: GET}}
+  - {name: POST, props: {method: POST}}
+  - {name: PUT, props: {method: PUT}}
+  - {name: PATCH, props: {method: PATCH}}
+  - {name: DELETE, props: {method: DELETE}}

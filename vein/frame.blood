@@ -1,0 +1,246 @@
+namespace vein
+
+@derive(Copy)
+pub struct Cut { pub off: u32, pub len: u32 }
+
+@derive(Copy)
+pub struct VAttr { pub name: Cut, pub val: Cut }
+
+@derive(Copy)
+pub struct Heard { pub unit: u32, pub node: u32, pub at: u32, pub inst: u32, pub args: Val }
+
+@derive(Copy)
+pub struct VNode {
+    pub tag: Cut
+    pub text: Cut
+    pub key: u64
+    pub parent: u32
+    pub first: u32 = 0
+    pub last: u32 = 0
+    pub next: u32 = 0
+    pub attrs: Cut = Cut { off: 0, len: 0 }
+    pub on: Cut = Cut { off: 0, len: 0 }
+    pub dom: u32 = 0
+    pub svg: bool = false
+    pub from: u32 = 0
+    pub span: u32 = 0
+}
+
+pub struct Frame {
+    pub nodes: Vec<VNode>
+    pub attrs: Vec<VAttr>
+    pub on: Vec<Heard>
+    pub text: std.bytes.Bytes
+}
+
+pub fn Frame.new() -> Frame {
+    let f = Frame { nodes: [], attrs: [], on: [], text: std.bytes.Bytes.new() }
+    f.clear()
+    f
+}
+
+pub fn Frame.clear(mut f: Frame) {
+    f.nodes.clear()
+    f.attrs.clear()
+    f.on.clear()
+    f.text.clear()
+    let none = Cut { off: 0, len: 0 }
+    f.nodes.push(VNode { tag: none, text: none, key: 0, parent: 0 })
+}
+
+pub fn Frame.cut(mut f: Frame, s: [u8]) -> Cut {
+    let off = f.text.len().to_u32()
+    f.text.push_bytes(s)
+    Cut { off, len: s.len().to_u32() }
+}
+
+pub fn Frame.of(f: Frame, c: Cut) -> [u8] from { f } { f.text.view_range(c.off.to_u64(), c.off.to_u64() + c.len.to_u64()) }
+
+pub fn Frame.has_attr(f: Frame, at: u32, name: str) -> bool {
+    let n = f.nodes[at.to_u64()]
+    for i in 0..n.attrs.len.to_u64() { if same(f.of(f.attrs[n.attrs.off.to_u64() + i].name), name) { return true } }
+    false
+}
+
+pub fn Frame.add(mut f: Frame, n: VNode) -> u32 {
+    let at = f.nodes.len().to_u32()
+    f.nodes.push(n)
+    let p = n.parent.to_u64()
+    if f.nodes[p].first == 0 { f.nodes[p].first = at } else { let last = f.nodes[p].last.to_u64(); f.nodes[last].next = at }
+    f.nodes[p].last = at
+    at
+}
+
+pub fn Frame.html(f: Frame, mut out: std.bytes.Bytes) {
+    let k = f.nodes[0].first
+    while k != 0 { f.html_node(k, mut out); k = f.nodes[k.to_u64()].next }
+}
+
+priv fn escape(mut out: std.bytes.Bytes, s: [u8]) {
+    for b in s {
+        if b == '<' { out.push_str("&lt;") } else if b == '>' { out.push_str("&gt;") } else if b == '&' { out.push_str("&amp;") } else if b == '"' { out.push_str("&quot;") } else { out.push_byte(b) }
+    }
+}
+
+priv fn Frame.html_node(f: Frame, at: u32, mut out: std.bytes.Bytes) {
+    let n = f.nodes[at.to_u64()]
+    if n.tag.len == 0 { escape(mut out, f.of(n.text)); return }
+    out.push_byte('<')
+    out.push_bytes(f.of(n.tag))
+    for i in 0..n.attrs.len.to_u64() {
+        let a = f.attrs[n.attrs.off.to_u64() + i]
+        out.push_byte(' ')
+        out.push_bytes(f.of(a.name))
+        out.push_str("=\"")
+        escape(mut out, f.of(a.val))
+        out.push_byte('"')
+    }
+    out.push_byte('>')
+    if is_void(std.text.from_utf8_lossy(f.of(n.tag))) { return }
+    let k = n.first
+    while k != 0 { f.html_node(k, mut out); k = f.nodes[k.to_u64()].next }
+    out.push_str("</")
+    out.push_bytes(f.of(n.tag))
+    out.push_byte('>')
+}
+
+pub const OP_CREATE: u8 = 1
+pub const OP_TEXT: u8 = 2
+pub const OP_SET_TEXT: u8 = 3
+pub const OP_ATTR: u8 = 4
+pub const OP_NO_ATTR: u8 = 5
+pub const OP_INSERT: u8 = 6
+pub const OP_REMOVE: u8 = 7
+pub const OP_STYLE: u8 = 8
+pub const OP_DO: u8 = 9
+
+pub struct Ids { pub next: u32, pub free: Vec<u32>, pub gone: Vec<u32> }
+pub fn Ids.new() -> Ids { Ids { next: 1, free: [], gone: [] } }
+priv fn Ids.take(mut d: Ids) -> u32 {
+    if (try d.free.pop()).ok() is .Some(id) { return id }
+    d.next += 1
+    d.next - 1
+}
+
+pub fn op_text(mut out: std.bytes.Bytes, s: [u8]) { out.push_u32_le(s.len().to_u32()); out.push_bytes(s) }
+
+pub fn patch(old: Frame, mut new: Frame, mut ids: Ids, mut out: std.bytes.Bytes) {
+    patch_kids(old, mut new, 0, 0, mut ids, mut out)
+    for id in ids.gone { ids.free.push(id) }
+    ids.gone.clear()
+}
+
+priv fn alike(old: Frame, a: u32, new: Frame, b: u32) -> bool {
+    let (x, y) = (old.nodes[a.to_u64()], new.nodes[b.to_u64()])
+    x.key == y.key && same(old.of(x.tag), new.of(y.tag))
+}
+
+priv fn patch_node(old: Frame, a: u32, mut new: Frame, b: u32, mut ids: Ids, mut out: std.bytes.Bytes) {
+    let x = old.nodes[a.to_u64()]
+    let y = new.nodes[b.to_u64()]
+    new.nodes[b.to_u64()].dom = x.dom
+    if y.span > 0 && y.from == a {
+        for i in 1..y.span.to_u64() { new.nodes[b.to_u64() + i].dom = old.nodes[a.to_u64() + i].dom }
+        return
+    }
+    if y.tag.len == 0 {
+        if !same(old.of(x.text), new.of(y.text)) { out.push_byte(OP_SET_TEXT); out.push_u32_le(x.dom); op_text(mut out, new.of(y.text)) }
+        return
+    }
+    for i in 0..y.attrs.len.to_u64() {
+        let q = new.attrs[y.attrs.off.to_u64() + i]
+        let kept = false
+        for j in 0..x.attrs.len.to_u64() {
+            let p = old.attrs[x.attrs.off.to_u64() + j]
+            if same(old.of(p.name), new.of(q.name)) { kept = same(old.of(p.val), new.of(q.val)); break }
+        }
+        if !kept { push_attr(new, x.dom, q, mut out) }
+    }
+    for j in 0..x.attrs.len.to_u64() {
+        let p = old.attrs[x.attrs.off.to_u64() + j]
+        let kept = for i in 0..y.attrs.len.to_u64() { if same(old.of(p.name), new.of(new.attrs[y.attrs.off.to_u64() + i].name)) { break true } } else { false }
+        if !kept { out.push_byte(OP_NO_ATTR); out.push_u32_le(x.dom); op_text(mut out, old.of(p.name)) }
+    }
+    patch_kids(old, mut new, a, b, mut ids, mut out)
+}
+
+priv fn push_attr(f: Frame, dom: u32, a: VAttr, mut out: std.bytes.Bytes) {
+    out.push_byte(OP_ATTR)
+    out.push_u32_le(dom)
+    op_text(mut out, f.of(a.name))
+    op_text(mut out, f.of(a.val))
+}
+
+priv fn insert(parent: u32, dom: u32, before: u32, mut out: std.bytes.Bytes) {
+    out.push_byte(OP_INSERT)
+    out.push_u32_le(parent)
+    out.push_u32_le(dom)
+    out.push_u32_le(before)
+}
+
+priv fn create(mut f: Frame, at: u32, mut ids: Ids, mut out: std.bytes.Bytes) {
+    let dom = ids.take()
+    f.nodes[at.to_u64()].dom = dom
+    let n = f.nodes[at.to_u64()]
+    if n.tag.len == 0 { out.push_byte(OP_TEXT); out.push_u32_le(dom); op_text(mut out, f.of(n.text)); return }
+    out.push_byte(OP_CREATE)
+    out.push_u32_le(dom)
+    out.push_byte(if n.svg { 1 } else { 0 })
+    op_text(mut out, f.of(n.tag))
+    for i in 0..n.attrs.len.to_u64() { push_attr(f, dom, f.attrs[n.attrs.off.to_u64() + i], mut out) }
+    let k = n.first
+    while k != 0 {
+        create(mut f, k, mut ids, mut out)
+        insert(dom, f.nodes[k.to_u64()].dom, 0, mut out)
+        k = f.nodes[k.to_u64()].next
+    }
+}
+
+priv fn drop_ids(f: Frame, at: u32, mut ids: Ids) {
+    ids.gone.push(f.nodes[at.to_u64()].dom)
+    let k = f.nodes[at.to_u64()].first
+    while k != 0 { drop_ids(f, k, mut ids); k = f.nodes[k.to_u64()].next }
+}
+
+priv fn patch_kids(old: Frame, mut new: Frame, a: u32, b: u32, mut ids: Ids, mut out: std.bytes.Bytes) {
+    let x = old.nodes[a.to_u64()].first
+    let y = new.nodes[b.to_u64()].first
+    while x != 0 && y != 0 && alike(old, x, new, y) {
+        patch_node(old, x, mut new, y, mut ids, mut out)
+        x = old.nodes[x.to_u64()].next
+        y = new.nodes[y.to_u64()].next
+    }
+    if x == 0 && y == 0 { return }
+    let dom = new.nodes[b.to_u64()].dom
+
+    let left: Vec<u32> = []
+    let where_is: Map<u64, u64> = Map.new()
+    while x != 0 { where_is.insert(old.nodes[x.to_u64()].key, left.len()); left.push(x); x = old.nodes[x.to_u64()].next }
+    let used: Vec<bool> = Vec.filled(left.len(), false)
+    let right: Vec<u32> = []
+    let from: Vec<u64> = []
+    let last: u64 = 0
+    while y != 0 {
+        let hit: u64 = where_is.lookup(new.nodes[y.to_u64()].key) ?? std.u64.MAX
+        if hit != std.u64.MAX && (used[hit] || !alike(old, left[hit], new, y)) { hit = std.u64.MAX }
+        right.push(y)
+        if hit == std.u64.MAX { from.push(0) }
+        else {
+            used[hit] = true
+            if hit + 1 > last { last = hit + 1; from.push(1) } else { from.push(2) }
+            patch_node(old, left[hit], mut new, y, mut ids, mut out)
+        }
+        y = new.nodes[y.to_u64()].next
+    }
+    for i in 0..left.len() {
+        if !used[i] { out.push_byte(OP_REMOVE); out.push_u32_le(old.nodes[left[i].to_u64()].dom); drop_ids(old, left[i], mut ids) }
+    }
+    let before: u32 = 0
+    let i = right.len()
+    while i > 0 {
+        i -= 1
+        if from[i] == 0 { create(mut new, right[i], mut ids, mut out) }
+        if from[i] != 1 { insert(dom, new.nodes[right[i].to_u64()].dom, before, mut out) }
+        before = new.nodes[right[i].to_u64()].dom
+    }
+}

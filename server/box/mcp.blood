@@ -1,0 +1,159 @@
+namespace sbox.box
+
+const TOOLS: str = r#"[{"name":"sandbox_create","description":"Create and boot a sandbox, then make it the active one. Blocks until it is ready (a headless sandbox takes ~1s, a headed one ~30s). Returns its id.","inputSchema":{"type":"object","properties":{"image":{"type":"string","enum":["headed","headless"],"description":"headless = shell only (fast, small). headed = full desktop you can screenshot. Default headed."},"mounts":{"type":"array","description":"Host directories to expose inside the sandbox. This is the ONLY way the sandbox can see the host filesystem.","items":{"type":"object","properties":{"path":{"type":"string","description":"Absolute host path"},"target":{"type":"string","description":"Absolute path inside the sandbox (default: same as path)"},"mode":{"type":"string","enum":["ro","rw"],"description":"Default ro"}},"required":["path"]}},"network":{"type":"boolean","description":"Container network connectivity. Only true is supported today (false would also cut the published ports the sandbox is driven through)."},"repos":{"type":"array","description":"Git repositories to clone into /home/desktop/repos at boot.","items":{"type":"object","properties":{"url":{"type":"string"},"ref":{"type":"string","description":"Branch or tag"}},"required":["url"]}}}}},{"name":"sandbox_list","description":"List every sandbox: id, image kind, state, mounts, and which one is active.","inputSchema":{"type":"object","properties":{}}},{"name":"sandbox_use","description":"Make a sandbox the active one. read/write/bash/screenshot act on the active sandbox.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},{"name":"sandbox_destroy","description":"Stop and delete a sandbox. Named volumes persist; host mount paths are never touched.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"sandbox_screenshot","description":"Capture the sandbox desktop as a PNG image. Headed sandboxes only.","inputSchema":{"type":"object","properties":{"id":{"type":"string","description":"Defaults to the active sandbox."}}}},{"name":"read","description":"Read a file inside the active sandbox. Text comes back as text; images come back as a picture the model can see (downscaled when large).","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}},{"name":"write","description":"Write a file inside the active sandbox, creating parent directories as needed.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}},{"name":"bash","description":"Run a shell command inside the active sandbox. Returns combined stdout and stderr.","inputSchema":{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"Seconds."},"cwd":{"type":"string"}},"required":["command"]}}]"#
+
+const INSTRUCTIONS: str = "A pool of sandboxes (isolated containers) and the hands to work inside one.\n\nCreate or pick a sandbox first: `sandbox_create` builds and boots one and makes it active; `sandbox_use` points at an existing one. `read`, `write` and `bash` then act INSIDE that active sandbox, never on the host. `image: \"headless\"` is a fast shell-only sandbox; `image: \"headed\"` adds a desktop you can screenshot."
+
+pub enum ToolError { Protocol { code: i64, message: str }, Tool(str) }
+
+fn invalid(message: str) -> ToolError { .Protocol { code: -32602, message: message.clone() } }
+
+fn rpc_ok(id: std.json.Value, result: std.json.Value) -> Response { okay(jo([("jsonrpc", js("2.0")), ("id", id.clone()), ("result", result.clone())])) }
+
+fn rpc_error(id: std.json.Value, code: i64, message: str) -> Response {
+    okay(jo([("jsonrpc", js("2.0")), ("id", id.clone()), ("error", jo([("code", std.json.Value.from_i64(code)), ("message", js(message))]))]))
+}
+
+fn text_block(text: str) -> std.json.Value { ja([jo([("type", js("text")), ("text", js(text))])]) }
+
+fn said(text: str, structured: std.json.Value) -> std.json.Value {
+    jo([("content", text_block(text)), ("structuredContent", structured.clone()), ("isError", jb(false))])
+}
+
+fn bearer(req: Request) -> str {
+    let v = req.header("authorization") ?? ""
+    std.text.strip_prefix(v, "Bearer ") ?? ""
+}
+
+pub fn unauthorized() -> Response { deny_with(401, "unauthorized", "Bearer token required", .None).with("www-authenticate", "Bearer") }
+
+pub fn mcp(app: App, req: Request) -> Response needs { Sys, sbox.Data } {
+    if !same_secret(bearer(req), app.token) { return unauthorized() }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(req.body)
+    let .Some(message) = parsed else { return rpc_error(.Null, -32700, "Parse error") }
+    let id = copy_of(message, "id")
+    let method = field_str(message, "method") ?? ""
+    if method.starts_with("notifications/") { return Response { status: 202, content_type: "application/json" } }
+    match method {
+        "initialize" => rpc_ok(id, jo([
+            ("protocolVersion", js("2025-03-26")), ("capabilities", jo([("tools", jo([("listChanged", jb(false))]))])),
+            ("serverInfo", jo([("name", js("sbox")), ("version", js("1.0.0"))])), ("instructions", js(INSTRUCTIONS)),
+        ]))
+        "ping" => rpc_ok(id, jo([]))
+        "tools/list" => rpc_ok(id, jo([("tools", std.json.Value.parse(TOOLS) ?? .Null)]))
+        "tools/call" => {
+            let params = if message.get_view("params") is .Some(p) { p.to_owned() } else { jo([]) }
+            let name = field_str(params, "name") ?? ""
+            let args = if params.get_view("arguments") is .Some(a) { a.to_owned() } else { jo([]) }
+            let from = now_ms()
+            let got = try call_tool(app, name, args)
+            let took = now_ms() - from
+            match got {
+                .Ok(v) => { journal_record(app, name, args, true, summarize(v), took); rpc_ok(id, v) }
+                .Err(e) => match e {
+                    .Protocol { code, message } => { journal_record(app, name, args, false, message, took); rpc_error(id, code, message) }
+                    .Tool(text) => { journal_record(app, name, args, false, text, took); rpc_ok(id, jo([("content", text_block(text)), ("isError", jb(true))])) }
+                }
+            }
+        }
+        "" => rpc_error(id, -32600, "Invalid Request")
+        _ => rpc_error(id, -32601, "Method not found: $method")
+    }
+}
+
+fn call_tool(app: App, name: str, args: std.json.Value) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
+    match name {
+        "sandbox_create" => sandbox_create(app, args)?
+        "sandbox_list" => sandbox_list(app)
+        "sandbox_use" => {
+            let .Some(id) = field_str(args, "id") else { fail invalid("id is required") }
+            set_active(app, id) catch { e => fail ToolError.Tool(e.why.clone()) }
+            said("Active sandbox is now $id.", jo([("activeId", js(id))]))
+        }
+        "sandbox_destroy" => {
+            let id = resolve_id(app, args)?
+            let volumes = destroy(app, id) catch { e => fail ToolError.Tool(e.why.clone()) }
+            said("Sandbox $id destroyed.", jo([("id", js(id)), ("state", js("deleted")), ("volumes", volumes)]))
+        }
+        "sandbox_screenshot" => sandbox_screenshot(app, args)?
+        "read" | "write" | "bash" => guest_tool(app, name, args)?
+        _ => fail invalid("Unknown tool: $name")
+    }
+}
+
+fn create_payload(args: std.json.Value) -> std.json.Value fails { ToolError } {
+    let out: Vec<(str, std.json.Value)> = []
+    for key in ["image", "network", "repos"] { if args.get_view(key) is .Some(v) { out.push((key.clone(), v.to_owned())) } }
+    if args.get_view("mounts") is .Some(mounts) {
+        if !mounts.is_array() { fail invalid("mounts must be an array") }
+        let volumes: Vec<std.json.Value> = []
+        for i in 0..mounts.len() {
+            let .Some(m) = mounts.at_view(i) else { continue }
+            let .Some(path) = field_str(m, "path") else { fail invalid("each mount needs a 'path'") }
+            volumes.push(jo([("type", js("bind")), ("path", js(path)), ("mount", js(field_str(m, "target") ?? path)), ("mode", js(field_str(m, "mode") ?? "ro"))]))
+        }
+        out.push(("volumes", ja(volumes)))
+    }
+    jo(out)
+}
+
+fn sandbox_create(app: App, args: std.json.Value) -> std.json.Value needs { Sys, sbox.Data } fails { ToolError } {
+    let payload = create_payload(args)?
+    let input = validate_create(app.settings, payload) catch {
+        e => {
+            let list = [x.as_str() ?? "" for x in elems(e.details, "errors")]
+            fail invalid(if list.is_empty() { e.message.clone() } else { std.text.join(list, "; ") })
+        }
+    }
+    let made = start_create(app, input) catch { e => fail ToolError.Tool(e.why.clone()) }
+    let id = made.id.clone()
+    let limit = create_ms(app)
+    let .Some(r) = wait_until_settled(app, id, limit) else {
+        fail ToolError.Tool("Sandbox $id was still booting after ${limit / 1000}s. It still exists — poll it with sandbox_list, or remove it with sandbox_destroy.")
+    }
+    if r.state != "ready" {
+        let why = match field_str(r.error, "message") { .Some(m) => ": $m", .None => "" }
+        fail ToolError.Tool("Sandbox $id did not become ready (state: ${r.state})$why. It still exists — inspect it with sandbox_list or remove it with sandbox_destroy.")
+    }
+    let _ = try set_active(app, id)
+    said("Sandbox $id is ready (${input.kind.name()}) and is now the active sandbox.", detail(app, r))
+}
+
+fn sandbox_list(app: App) -> std.json.Value needs { Sys, sbox.Data } {
+    let active = active_id(app)
+    let on = (active ?? "").clone()
+    let records = list_records(app)
+    let lines = ["${if r.id == on { "* " } else { "  " }}${r.id}  ${r.kind.name()}  ${r.state}" for r in records]
+    let items = [list_item_active(r, r.id == on) for r in records]
+    said(
+        if lines.is_empty() { "No sandboxes. Create one with sandbox_create." } else { std.text.join(lines, "\n") },
+        jo([("sandboxes", ja(items)), ("activeId", if active is .None { .Null } else { js(on) })]),
+    )
+}
+
+fn record_for(app: App, id: str) -> Record fails { ToolError } {
+    let .Some(r) = record_of(app, id) else { fail ToolError.Tool("No such sandbox: $id") }
+    r
+}
+
+fn sandbox_screenshot(app: App, args: std.json.Value) -> std.json.Value needs { Sys } fails { ToolError } {
+    let id = resolve_id(app, args)?
+    let r = record_for(app, id)?
+    if !r.kind.has_desktop() { fail ToolError.Tool("Sandbox $id is a '${r.kind.name()}' sandbox: it has no desktop to capture. Create one with image: \"headed\" if you need a screen.") }
+    let png = capture_screen(app, r) catch { e => fail ToolError.Tool(e.why.clone()) }
+    jo([("content", ja([jo([("type", js("image")), ("data", js(png)), ("mimeType", js("image/png"))])])), ("isError", jb(false))])
+}
+
+fn guest_tool(app: App, name: str, args: std.json.Value) -> std.json.Value needs { Sys } fails { ToolError } {
+    let .Some(id) = active_id(app) else { fail ToolError.Tool("No active sandbox. Create one with sandbox_create, or pick one with sandbox_use.") }
+    let r = record_for(app, id)?
+    if r.state != "ready" { fail ToolError.Tool("Sandbox $id is not ready (state: ${r.state}).") }
+    call_guest(app, r, name, args, .Exec) catch { e => fail ToolError.Tool(e.why.clone()) }
+}
+
+fn resolve_id(app: App, args: std.json.Value) -> str fails { ToolError } {
+    let given = field_str(args, "id") ?? ""
+    if !given.is_empty() { return given }
+    let .Some(id) = active_id(app) else { fail ToolError.Tool("No sandbox given and no active sandbox. Pass an id, or pick one with sandbox_use.") }
+    id
+}

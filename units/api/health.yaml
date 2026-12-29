@@ -1,0 +1,11 @@
+api: health
+base: /healthz
+error_form: text
+doc: Whether the server runs.
+routes:
+  health:
+    get: ""
+    doc: Says that the server answers. It asks nothing else.
+    sql: SELECT 1 AS ok
+    one: true
+    out: {ok: bool}

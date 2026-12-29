@@ -1,0 +1,86 @@
+namespace vein
+
+priv fn digits(b: [u8], from: u64, n: u64) -> i64 {
+    let out: i64 = 0
+    for i in from..from + n { if i >= b.len() || b[i] < '0' || b[i] > '9' { return -1 }; out = out * 10 + (b[i] - '0').to_i64() }
+    out
+}
+
+priv fn days(y: i64, m: i64, d: i64) -> i64 {
+    let year = if m <= 2 { y - 1 } else { y }
+    let era = year / 400
+    let yoe = year - era * 400
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+pub fn time_ms(s: str) -> f64 {
+    let t = s.trim()
+    let b: [u8] = t
+    let (y, m, d) = (digits(b, 0, 4), digits(b, 5, 2), digits(b, 8, 2))
+    if y < 1970 || m < 1 || m > 12 || d < 1 || d > 31 { return -1.0 }
+    let out = days(y, m, d).to_f64() * 86_400_000.0
+    if b.len() < 16 { return out }
+    let (hh, mm, ss) = (digits(b, 11, 2), digits(b, 14, 2), if b.len() >= 19 { digits(b, 17, 2) } else { 0 })
+    if hh < 0 || mm < 0 || ss < 0 { return -1.0 }
+    out += (hh * 3600 + mm * 60 + ss).to_f64() * 1000.0
+    let i: u64 = 19
+    if i < b.len() && b[i] == '.' {
+        i += 1
+        let part: f64 = 100.0
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' { out += (b[i] - '0').to_f64() * part; part = part / 10.0; i += 1 }
+        out = std.f64.floor(out)
+    }
+    if i < b.len() && (b[i] == '+' || b[i] == '-') {
+        let off = (std.num.max(digits(b, i + 1, 2), 0) * 60 + std.num.max(digits(b, i + 4, 2), 0)).to_f64() * 60_000.0
+        out = if b[i] == '+' { out - off } else { out + off }
+    }
+    out
+}
+
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn date_text(ms: f64, form: str, shift: f64) -> str {
+    if ms < 0.0 { return "" }
+    let all = std.f64.floor((ms + shift * 60_000.0) / 1000.0).to_i64()
+    let (day, rest) = (all / 86_400, all % 86_400)
+    let z = day + 719_468
+    let era = z / 146_097
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    form.replace("YYYY", "$y").replace("MMM", "\u{1}").replace("MM", two(m)).replace("DD", two(d)).replace("HH", two(rest / 3600)).replace("mm", two(rest % 3600 / 60)).replace("ss", two(rest % 60)).replace("\u{1}", MONTHS[(m - 1).to_u64()])
+}
+
+pub fn ago(ms: f64, now: f64) -> str {
+    if ms < 0.0 { return "" }
+    let s = std.num.max((now - ms) / 1000.0, 0.0)
+    if s < 45.0 { return "just now" }
+    if s < 3600.0 { return "${std.num.max(std.f64.floor(s / 60.0 + 0.5), 1.0).to_i64()}min ago" }
+    if s < 86_400.0 { return "${(s / 3600.0).to_u64()}hr ago" }
+    let d = (s / 86_400.0).to_u64()
+    "$d day${if d == 1 { "" } else { "s" }} ago"
+}
+
+pub fn since(ms: f64, now: f64) -> str {
+    if ms < 0.0 { return "—" }
+    let diff = std.f64.floor((now - ms) / 1000.0 + 0.5)
+    let s = (if diff < 0.0 { 0.0 - diff } else { diff }).to_u64()
+    if s < 60 { "${s}s" } else if s < 3600 { "${s / 60}m" } else if s < 86_400 { "${s / 3600}h" } else if s < 2_592_000 { "${s / 86_400}d" } else { "${s / 2_592_000}mo" }
+}
+
+pub fn count_text(n: f64) -> str {
+    let x = std.num.max(n, 0.0)
+    if x >= 1_000_000.0 { return "${fixed(x / 1_000_000.0, 1)}M" }
+    if x >= 10_000.0 { return "${fixed(x / 1000.0, 1)}k" }
+    let u = x.to_u64()
+    if u < 1000 { return "$u" }
+    let rest = "${u % 1000}"
+    while rest.len() < 3 { rest = "0$rest" }
+    "${u / 1000},$rest"
+}

@@ -1,0 +1,188 @@
+namespace vein
+
+const EVENTS: [str; 16] = ["click", "dblclick", "input", "change", "keydown", "submit", "focusin", "focusout", "pick", "outside", "enter", "leave", "move", "drag", "wheel", "window"]
+
+pub fn Lib.check(mut l: Lib, h: Heap) {
+    for i in 0..l.units.len() {
+        let broken = h.field_str(l.units[i].json, "broken")
+        if !broken.is_empty() { l.units[i].issues = [Issue { level: .Error, at: "file", why: "YAML cannot read it: $broken" }]; continue }
+        let found = l.check_unit(h, i)
+        for x in found { l.units[i].issues.push(x.clone()) }
+    }
+}
+
+pub fn Lib.check_collection(l: Lib, h: Heap, json: Val) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let broken = h.field_str(json, "broken")
+    if !broken.is_empty() { return [Issue { level: .Error, at: "file", why: "YAML cannot read it: $broken" }] }
+    for key in ["title", "doc", "icon"] { if h.field_str(json, key).is_empty() { out.push(Issue { level: .Error, at: key.clone(), why: "a collection needs it" }) } }
+    let list = h.field(json, "components")
+    let names: Vec<str> = []
+    for i in 0..list.len() {
+        let name = h.text_of(h.at(list, i))
+        if names.contains(name) { out.push(Issue { level: .Error, at: "components", why: "`$name` is there twice" }) }
+        if !l.is_component(name) { out.push(Issue { level: .Error, at: "components", why: "there is no component `$name`" }) }
+        names.push(name)
+    }
+    if names.is_empty() || names.len() >= 50 { out.push(Issue { level: .Error, at: "components", why: "it has ${names.len()}, and it needs at least 1 and fewer than 50" }) }
+    let (cover, state) = (h.field_str(h.field(json, "cover"), "component"), h.field_str(h.field(json, "cover"), "state"))
+    let states = match l.find(cover) { .Some(at) => h.field(l.units[at].json, "states"), .None => Val.Null }
+    let shows = for i in 0..states.len() { if h.field_str(h.at(states, i), "name") == state { break true } } else { false }
+    if !names.contains(cover) || !shows { out.push(Issue { level: .Error, at: "cover", why: "it needs the `component` of this collection and the `state` that its tile shows" }) }
+    out
+}
+
+priv fn Lib.is_component(l: Lib, name: str) -> bool { match l.find(name) { .Some(at) => l.units[at].kind == .Component, .None => false } }
+
+priv fn Lib.check_unit(l: Lib, h: Heap, at: u64) -> Vec<Issue> {
+    let u = l.units[at]
+    let out: Vec<Issue> = []
+    check_css(h.field_str(u.json, "css"), u.kind == .Page || h.truthy(h.field(u.json, "overlay")), mut out)
+    let page = u.kind == .Page
+    let known: Vec<u32> = [l.now]
+    if page { for n in PAGE_NAMES { if l.code.by_name.lookup(n) is .Some(s) { known.push(s) } } }
+    for p in u.props { known.push(p.sym) }
+    for (sym, ex) in u.state { l.names(ex, mut known, "state.${l.code.syms[sym.to_u64()]}", mut out); known.push(sym) }
+    for (sym, ex) in u.derive { l.names(ex, mut known, "derive.${l.code.syms[sym.to_u64()]}", mut out); known.push(sym) }
+
+    for x in u.on {
+        let depth = known.len()
+        for p in x.params { known.push(p) }
+        known.push(l.event)
+        for s in x.body {
+            let place = "on.${x.name}"
+            if s.guard != NONE { l.names(s.guard, mut known, place, mut out) }
+            if s.with != NONE { l.names(s.with, mut known, place, mut out) }
+            for e in s.path { l.names(e, mut known, place, mut out) }
+            if s.what == .Set || s.what == .Call {
+                if !u.state.any({ e => e.0 == s.sym }) { out.push(Issue { level: .Error, at: place.clone(), why: "`${l.code.syms[s.sym.to_u64()]}` is no state of this unit, and only state can be set" }) }
+            }
+            if s.what == .After && !u.on.any({ o => o.name == s.name }) { out.push(Issue { level: .Error, at: place.clone(), why: "`after` runs `${s.name}`, and `on` has no such handler" }) }
+            if s.what == .Emit && !u.emits.contains(s.name) { out.push(Issue { level: .Error, at: place.clone(), why: "`${s.name}` is not in `emits`" }) }
+            if !page && (s.what is .Call | .Copy | .Go | .Reveal | .Mark | .Query | .Fit | .Keep | .Save | .After | .Title) { out.push(Issue { level: .Error, at: place.clone(), why: "a component has no effects. `emit` what happened, and let the page act on it" }) }
+        }
+        known.truncate(depth)
+    }
+    for r in u.roots { l.check_node(h, u, r, mut known, mut out) }
+    if !page { l.check_states(h, u, mut out) }
+    out
+}
+
+pub fn Code.free_names(c: Code, ex: u32) -> Vec<str> {
+    let (bound, out): (Vec<u32>, Vec<u32>) = ([], [])
+    c.free_in(ex, mut bound, mut out)
+    [c.syms[s.to_u64()].clone() for s in out]
+}
+
+pub fn Code.free_in(c: Code, ex: u32, mut bound: Vec<u32>, mut out: Vec<u32>) {
+    match c.ex[ex.to_u64()] {
+        .Lit(_) => {},
+        .Var { sym } => if !bound.contains(sym) { out.push(sym) },
+        .Member { of, .. } => c.free_in(of, mut bound, mut out),
+        .Index { of, at } => { c.free_in(of, mut bound, mut out); c.free_in(at, mut bound, mut out) },
+        .Un { a, .. } => c.free_in(a, mut bound, mut out),
+        .Bin { a, b, .. } => { c.free_in(a, mut bound, mut out); c.free_in(b, mut bound, mut out) },
+        .Cond { c: q, a, b } => { c.free_in(q, mut bound, mut out); c.free_in(a, mut bound, mut out); c.free_in(b, mut bound, mut out) },
+        .Lambda { a, body, .. } => { bound.push(a); c.free_in(body, mut bound, mut out); let _ = bound.pop() ?? 0 },
+        .Call { off, len, .. } | .ListOf { off, len } | .Join { off, len } => { for i in 0..len.to_u64() { c.free_in(c.args[off.to_u64() + i], mut bound, mut out) } },
+        .ObjOf { off, len } => { for i in 0..len.to_u64() * 2 { c.free_in(c.args[off.to_u64() + i], mut bound, mut out) } },
+    }
+}
+
+priv fn Lib.names(l: Lib, ex: u32, mut known: Vec<u32>, at: str, mut out: Vec<Issue>) {
+    match l.code.ex[ex.to_u64()] {
+        .Lit(_) => {},
+        .Var { sym } => if !known.contains(sym) {
+            out.push(Issue { level: .Error, at: at.clone(), why: "`${l.code.syms[sym.to_u64()]}` is unknown here. A unit sees only its own props, state and derived values" })
+        },
+        .Member { of, .. } => l.names(of, mut known, at, mut out),
+        .Index { of, at: i } => { l.names(of, mut known, at, mut out); l.names(i, mut known, at, mut out) },
+        .Un { a, .. } => l.names(a, mut known, at, mut out),
+        .Bin { a, b, .. } => { l.names(a, mut known, at, mut out); l.names(b, mut known, at, mut out) },
+        .Cond { c, a, b } => { l.names(c, mut known, at, mut out); l.names(a, mut known, at, mut out); l.names(b, mut known, at, mut out) },
+        .Lambda { a, body, .. } => { known.push(a); l.names(body, mut known, at, mut out); let _ = known.pop() ?? 0 },
+        .Call { off, len, .. } | .ListOf { off, len } | .Join { off, len } => { for i in 0..len.to_u64() { l.names(l.code.args[off.to_u64() + i], mut known, at, mut out) } },
+        .ObjOf { off, len } => { for i in 0..len.to_u64() * 2 { l.names(l.code.args[off.to_u64() + i], mut known, at, mut out) } },
+    }
+}
+
+priv fn Lib.check_node(l: Lib, h: Heap, u: Unit, at: u32, mut known: Vec<u32>, mut out: Vec<Issue>) {
+    let n = u.nodes[at.to_u64()]
+    let place = "template <${n.tag}>"
+    let depth = known.len()
+    if n.each != NONE {
+        l.names(n.each, mut known, place, mut out)
+        known.push(n.each_sym)
+        if n.each_at != NONE { known.push(n.each_at) }
+        if n.key == NONE { out.push(Issue { level: .Error, at: place.clone(), why: "`:for` needs a `:key`, or state moves to the wrong row when the list changes" }) }
+    }
+    for e in [n.cond, n.key, n.text, n.more] { if e != NONE { l.names(e, mut known, place, mut out) } }
+    for (_, e) in n.attrs { l.names(e, mut known, place, mut out) }
+    for x in n.on { for e in x.args { l.names(e, mut known, place, mut out) } }
+
+    if n.kind == .Elem { for x in n.on { if !EVENTS.any({ e => e == x.event }) { out.push(Issue { level: .Error, at: place.clone(), why: "an element has no event `${x.event}`: use ${std.text.join([e.clone() for e in EVENTS], ", ")}" }) } } }
+    if n.kind == .Rich && n.text == NONE { out.push(Issue { level: .Error, at: place.clone(), why: "`<rich>` needs `of={md(..)}` or `of={code(..)}`" }) }
+    if n.kind == .Comp {
+        match l.find(n.tag) {
+            .None => out.push(Issue { level: .Error, at: place.clone(), why: "there is no component `${n.tag}`" }),
+            .Some(i) => {
+                let c = l.units[i]
+                for (name, _) in n.attrs {
+                    if !c.props.any({ p => p.name == name }) { out.push(Issue { level: .Error, at: place.clone(), why: "`${n.tag}` has no prop `$name`" }) }
+                }
+                for p in c.props {
+                    if p.required && n.more == NONE && !n.attrs.any({ a => a.0 == p.name }) { out.push(Issue { level: .Error, at: place.clone(), why: "`${n.tag}` requires `${p.name}`" }) }
+                }
+                for x in n.on {
+                    if x.event != "any" && !c.emits.contains(x.event) { out.push(Issue { level: .Error, at: place.clone(), why: "`${n.tag}` never emits `${x.event}`" }) }
+                }
+            },
+        }
+    }
+    for k in n.kids { l.check_node(h, u, k, mut known, mut out) }
+    known.truncate(depth)
+}
+
+priv fn check_css(css: str, page: bool, mut out: Vec<Issue>) {
+    for head in css.split("{") {
+        let from = if (try head.rfind("}")).ok() is .Some(i) { i + 1 } else { 0 }
+        let text = head[from..].clone()
+        for part in text.split(",") {
+            let first = part.trim()
+            for word in ["html", "body", ":root", ":global", "#app"] {
+                if first == word || first.starts_with("$word ") || first.starts_with("$word(") || first.starts_with("$word.") { out.push(Issue { level: .Error, at: "css", why: "`$first` is outside of this unit, and its style stays inside" }) }
+            }
+        }
+    }
+    if !page && css.replace(" ", "").contains("position:fixed") { out.push(Issue { level: .Error, at: "css", why: "`position: fixed` leaves the place that the parent gave it. A dialog says `overlay: true`" }) }
+}
+
+priv fn Lib.check_states(_l: Lib, h: Heap, u: Unit, mut out: Vec<Issue>) {
+    let states = h.field(u.json, "states")
+    if states.len() == 0 { out.push(Issue { level: .Error, at: "states", why: "a component has to show its states" }); return }
+    for i in 0..states.len() {
+        let given = h.field(h.at(states, i), "props")
+        let name = h.field_str(h.at(states, i), "name")
+        for k in 0..given.len() {
+            let key = h.text_of(h.key_at(given, k))
+            if !u.props.any({ p => p.name == key }) { out.push(Issue { level: .Error, at: "states.$name", why: "there is no prop `$key`" }) }
+        }
+        for p in u.props {
+            if p.required && !h.has(given, p.name) { out.push(Issue { level: .Error, at: "states.$name", why: "the required prop `${p.name}` is missing" }) }
+        }
+    }
+    for p in u.props {
+        let want: Vec<Val> = []
+        if p.ty == "enum" { for i in 0..p.options.len() { want.push(h.at(p.options, i)) } }
+        if p.ty == "bool" { want.push(Val.Bool(true)); want.push(Val.Bool(false)) }
+        for w in want {
+            let seen = false
+            for i in 0..states.len() {
+                let given = h.field(h.at(states, i), "props")
+                let v = if h.has(given, p.name) { h.field(given, p.name) } else if p.default is .Null && p.ty == "bool" { Val.Bool(false) } else { p.default }
+                if h.eq(v, w) { seen = true }
+            }
+            if !seen { out.push(Issue { level: .Warning, at: "states", why: "no state shows `${p.name}: ${h.json_str(w)}`" }) }
+        }
+    }
+}

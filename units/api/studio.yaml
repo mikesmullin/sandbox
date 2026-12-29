@@ -1,0 +1,56 @@
+api: studio
+base: /api/studio
+doc: The unit files, and the comments beside them.
+errors:
+  unit_missing: {status: 404, message: There is no such unit file.}
+routes:
+  routes:
+    get: /routes
+    doc: Every route of the API units, with what the engine makes of it.
+    run: api.list
+    out: {routes: any, tables: any}
+  source:
+    get: /source
+    doc: The YAML of a unit.
+    in:
+      file: {type: str, required: true, example: units/tables/sandboxes.yaml}
+    run: units.source
+    out: {text: str}
+  save:
+    put: /source
+    doc: Writes the YAML of a unit. The server and every open page take it over at once.
+    in:
+      file: {type: str, required: true, example: units/tables/sandboxes.yaml}
+      text: {type: str, required: true, max: 200000}
+    run: units.save
+    errors:
+      not_yaml: {status: 422, message: This is no YAML., fix: Check the indentation and the quotes.}
+      renamed: {status: 409, message: The kind and the name of a unit stay., fix: Make a new file for a new unit.}
+    out: {saved: bool}
+  comments:
+    get: /comments
+    doc: Every open comment.
+    run: reviews.list
+    out: [{id: str, file: str, at: str, text: str, made: int}]
+  comment:
+    post: /comments
+    doc: Comments on a part of a unit. The comment goes to a file beside the unit, so it is part of the same pull request.
+    status: 201
+    in:
+      file: {type: str, required: true, example: units/tables/sandboxes.yaml}
+      at: {type: str, required: true, min: 1, doc: Which part., example: columns.state}
+      text: {type: str, required: true, min: 1, max: 4000}
+    run: reviews.add
+    out: {id: str, at: str, text: str, made: int}
+    touches: [comments]
+  close:
+    delete: /comments/{id}
+    doc: Removes a comment that is done.
+    in:
+      id: {type: str}
+      file: {type: str, required: true}
+    run: reviews.close
+    errors:
+      review_missing: {status: 404, message: There is no such comment.}
+    out: {closed: bool}
+    touches: [comments]

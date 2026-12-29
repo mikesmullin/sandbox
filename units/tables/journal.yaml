@@ -1,0 +1,11 @@
+table: journal
+group: Journal
+doc: One call of an MCP tool. The last 2000 are kept.
+columns:
+  seq: {type: int, pk: true, auto: true, doc: Its number. It is never used again.}
+  at: {type: time, not_null: true, doc: When it ended.}
+  tool: {type: text, not_null: true, doc: The name of the tool.}
+  args: {type: json, doc: What the tool got. A long text is cut after 4000 bytes.}
+  ok: {type: bool, not_null: true, doc: Whether it worked.}
+  summary: {type: text, not_null: true, doc: "What it answered, as text. It is cut after 4000 bytes."}
+  duration_ms: {type: int, not_null: true, doc: How long it took.}

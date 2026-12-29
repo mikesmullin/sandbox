@@ -1,0 +1,194 @@
+namespace sbox
+
+@derive(hyper.Api)
+@hyper.api(title: "sbox-b", version: "1.0.0", description: "Every operation is defined by a unit in units/api.")
+pub shareable service Engine {
+    @hyper.get(path: "/_vein/bundle")
+    fn bundle() -> http.Response
+    @hyper.get(path: "/_vein/live", stream: true)
+    fn live(mut c: hyper.Ctx) -> http.Response
+}
+
+pub layer EngineLive(dir: str): Engine needs { std.sys.Fs } {
+    fn bundle() -> http.Response { http.Response.text(200, bundle_text(dir)).with_content_type("application/json").with_header("Cache-Control", "no-store") }
+    fn live(mut c: hyper.Ctx) -> http.Response {
+        c.subscribe("vein")
+        hyper.events(mut c, [hyper.Event { data: "{}", event: "hello" }])
+    }
+}
+
+priv fn bundle_text(dir: str) -> str needs { std.sys.Fs } { bundle(World.load(dir)) }
+
+pub layer Units(w: World, app: sbox.box.App): hyper.App needs { hyper.App, Data, sbox.box.Sys, http.SseHub } {
+    let first: u32 = hyper.route_id("sbox.units", 0)
+
+    fn spec() -> hyper.Spec {
+        let s = hyper.App.spec()
+        for i in 0..w.routes.len() { if w.routes[i].starts() { s.endpoints.push(w.routes[i].endpoint(w.heap, first + i.to_u32(), w.tables, mut s.defs)) } }
+        s
+    }
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        hyper.App.routes(mut b)?
+        for i in 0..w.routes.len() {
+            let r = w.routes[i]
+            if !r.starts() { continue }
+            let most = if r.method is .Get | .Delete { 0 } else { r.max_body }
+            let paths: Vec<str> = [r.path.clone()]
+            if !r.errors.is_empty() { paths.push("${r.path}/") }
+            for k in 0..paths.len() { b.add(r.method, paths[k], first + (i + k * w.routes.len()).to_u32(), http.RoutePolicy { body_plan: .Worker { max_bytes: .Some(most) } })? }
+        }
+    }
+    fn handle(mut c: hyper.Ctx) -> http.Response {
+        let id = c.route()
+        if id == http.NO_ROUTE { return w.missing(c.method().name(), c.path()) ?? hyper.App.handle(mut c) }
+        if id < first || (id - first).to_u64() >= 2 * w.routes.len() { return hyper.App.handle(mut c) }
+        let r = w.routes[(id - first).to_u64() % w.routes.len()]
+        if !(c.method() is .Get | .Head) && is_foreign(c) { return say_error(r.errors, 403, "other_site", "Another site sent this request.", "Send it from the page of this server.") }
+        if r.run.starts_with("box.") { return from_box(app, r, c) }
+        match (try answer(w, r, c)) {
+            .Ok(text) => {
+                for t in r.touches { let _ = hyper.publish("vein", hyper.Event { data: "{\"topic\":\"$t\"}", event: "data" }) }
+                http.Response.text(r.status, text).with_content_type(if r.errors.is_empty() { "application/json" } else { "application/json; charset=utf-8" }).with_header("Cache-Control", "no-store")
+            },
+            .Err(stop) => match stop {
+                .Bad { issues } => say_issues(r.errors, issues),
+                .Refused { code } => match r.failure(code) {
+                    .Some(f) => say_error(r.errors, f.status, f.code, f.message, f.fix),
+                    .None => say_error(r.errors, 500, code, "The unit does not describe this error."),
+                },
+                .Broken { why } => { std.sys.Stdio.eprintln("${r.id()}: $why"); say_error(r.errors, 500, "broken", "The server could not do this. Its log says why.") },
+            },
+        }
+    }
+    fn stopping() -> u64 { app.leave(); hyper.App.stopping() }
+    ..
+}
+
+pub fn Route.starts(r: Route) -> bool { !r.issues.any({ i => i.level == .Error }) }
+
+priv fn is_foreign(c: hyper.Ctx) -> bool { match c.header("Sec-Fetch-Site") { .Some(s) => s != "same-origin" && s != "none", .None => false } }
+
+priv fn from_box(app: sbox.box.App, r: Route, c: hyper.Ctx) -> http.Response needs { sbox.box.Sys, Data } {
+    let holes: Vec<(str, str)> = []
+    let names = r.holes()
+    for i in 0..names.len() { holes.push((names[i].clone(), c.req.param(i) ?? "")) }
+    let headers: Vec<(str, str)> = []
+    for x in r.inputs { if x.at == "header" { let name = x.name.replace("_", "-"); if c.header(name) is .Some(v) { headers.push((name, v.clone())) } } }
+    let got = sbox.box.answer(app, r.run, sbox.box.Request.of(holes, std.text.from_utf8_lossy(c.req.query()), headers, c.req.body_bytes()))
+    let out = http.Response.bytes(got.status.to_u16(), got.body.clone()).with_content_type(got.content_type)
+    let cached = false
+    for (k, v) in got.headers { if k == "cache-control" { cached = true }; out = out.with_header(k, v) }
+    if cached { out } else { out.with_header("Cache-Control", "no-store") }
+}
+
+priv fn answer(w: World, r: Route, c: hyper.Ctx) -> str needs { Data, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Stop } {
+    let h = r.heap.clone()
+    let args = r.inputs_of(c, mut h)?
+    args.push(("now", vein.Val.Num((std.sys.Clock.wall().ns / 1_000_000).to_f64())))
+    args.push(("new_id", h.str(std.text.to_hex(std.sys.Random.bytes(8) ?? []))))
+    let code = r.code.clone()
+    let scope = vein.Scope.new()
+    for (n, v) in args { scope.add(code.sym(n), v) }
+    for rule in r.rules { let v = code.run(mut h, mut scope, rule.cond); if h.truthy(v) { fail Stop.Refused { code: rule.code.clone() } } }
+    for (n, e) in r.set { let v = code.run(mut h, mut scope, e); scope.add(code.sym(n), v); args.push((n.clone(), v)) }
+    let out = if r.run.is_empty() { r.statements(mut h, args)? } else { r.guarded(h, args)?; w.call(r.run, mut h, args)? }
+    h.json_str(out)
+}
+
+priv fn look(dir: str) -> (u64, u64, u64) needs { std.sys.Fs } {
+    let all = unit_files(dir)
+    (stamp(all.filter { p => is_server_unit(p) }), stamp(all.filter { p => !is_server_unit(p) }), stamp(["web/public/vein.wasm", "web/public/host.js", "web/public/index.html", "web/public/theme.css"]))
+}
+
+priv fn watch(dir: str, app: sbox.box.App) needs { std.sys.Fs, std.sys.Process, http.SseHub, std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    let was = look(dir)
+    let heard = app.pulse()
+    let leaving: u64 = 0
+    loop {
+        std.tasks.sleep(std.time.millis(120))?
+        if app.is_leaving() { leaving += 1; if leaving > LAST_TICKS { std.sys.Process.exit(0) } }
+        let beat = app.pulse()
+        if beat.0 != heard.0 { let _ = hyper.publish("vein", hyper.Event { data: "{\"topic\":\"sandboxes\"}", event: "data" }) }
+        if beat.1 != heard.1 { let _ = hyper.publish("vein", hyper.Event { data: "{\"topic\":\"journal\"}", event: "data" }) }
+        heard = beat
+        let now = look(dir)
+        if now.0 != was.0 { if app.is_busy() { continue }; std.sys.Process.exit(RESTART) }
+        if now.1 != was.1 { let _ = hyper.publish("vein", hyper.Event { data: "{}", event: "units" }) }
+        if now.2 != was.2 { let _ = hyper.publish("vein", hyper.Event { data: "{}", event: "page" }) }
+        was = now
+    }
+}
+
+const RESTART: u8 = 75
+const LAST_TICKS: u64 = 60
+const UNITS: str = "units"
+const WORKERS: u64 = 64
+
+priv fn keep_copy(database: str, tables: Vec<Table>) needs { Data, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, DbError } {
+    let gaps = drift(tables)?
+    let changes = gaps.any { d => d.safe }
+    let fresh = tables.all { t => gaps.any { d => d.table == t.name && d.what == "the table is missing" } }
+    if !changes || fresh { return }
+    let i = database.rfind("/") ?? 0
+    let (dir, name) = if i > 0 { (database[0..i].clone(), database[i + 1..database.len()].clone()) } else { (".", database.clone()) }
+    std.sys.Fs.make_dir_all("$dir/backups")?
+    let stamp = vein.date_text((std.sys.Clock.wall().ns / 1_000_000).to_f64(), "YYYYMMDD-HHmmss", 0.0)
+    for end in ["", "-wal"] { if std.sys.Fs.exists("$database$end")? { let bytes = std.sys.Fs.read("$database$end")?; sbox.box.write_private("$dir/backups/$stamp-$name$end", ""); std.sys.Fs.write("$dir/backups/$stamp-$name$end", bytes)? } }
+    std.sys.Stdio.eprintln("the schema changes, so there is a copy: $dir/backups/$stamp-$name")
+}
+
+priv fn tell_issues(w: World) needs { std.sys.Stdio } {
+    for (path, why) in w.broken { std.sys.Stdio.eprintln("$path: $why") }
+    for r in w.routes { for i in r.issues { std.sys.Stdio.eprintln("${r.file} ${r.name} ${i.at}: ${i.why}") } }
+    for t in w.tables { for i in t.issues { if i.level == .Error { std.sys.Stdio.eprintln("${t.file} ${i.at}: ${i.why}") } } }
+}
+
+priv fn serve_options(s: sbox.box.Settings) -> hyper.Serve needs { std.sys.Process, std.sys.Stdio } {
+    let host = s.var("HOST") ?? "127.0.0.1"
+    let public = host == "0.0.0.0"
+    if !public && host != "127.0.0.1" && host != "localhost" { std.sys.Stdio.eprintln("sbox-b: HOST is 127.0.0.1 or 0.0.0.0, not $host"); std.sys.Process.exit(2) }
+    let given = std.num.parse_u64(s.var("PORT") ?? "3000") ?? 0
+    hyper.Serve { port: if given > 0 && given < 65_536 { given.to_u16() } else { 3000 }, public, workers: WORKERS, max_body: MAX_BODY }
+}
+
+priv fn serve(w: World, app: sbox.box.App, plane: sbox.box.Plane, options: hyper.Serve) needs { std.sys.Host, std.tasks.Tasks, Data, http.SseHub, hyper.Source } fails { std.sys.IoError, hyper.BadConfig } {
+    provide {
+        EngineLive(UNITS), Engine.App, hyper.static_files.Plugin(hyper.static_files.Config { root: "web/public", fallback: "index.html" }), Units(w, app), hyper.openapi.Serve(hyper.openapi.Options { docs_path: "" }),
+    } {
+        std.sys.Stdio.eprintln("http://127.0.0.1:${options.port}/  /journal  /storybook  /db  /api  /openapi.json  /mcp")
+        hyper.stoppable() {
+            scope {
+                let crew: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+                for i in 0..sbox.box.CREW { crew.push(fork { sbox.box.work(app, plane, i) }) }
+                let eyes = fork { watch(UNITS, app)? }
+                defer std.tasks.Task.cancel(move eyes)
+                hyper.run_live(options) catch { _ => std.sys.Process.exit(1) }
+                if options.port > 0 { std.sys.Process.exit(0) }
+                for t in move crew { std.tasks.Task.join_ok(move t) }
+            }
+        }?
+    }
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError, http.RouteConflict, hyper.BadConfig, DbError } {
+    if !(std.sys.Fs.exists(UNITS)?) { std.sys.Stdio.eprintln("sbox-b: there is no folder `$UNITS` here. Start it from the root of the project"); std.sys.Process.exit(2) }
+    let settings = sbox.box.load_settings()
+    let .Some(options) = hyper.supervise(serve_options(settings))? else { return }
+    std.sys.Process.ignore_sigpipe()
+    let w = World.load(UNITS)
+    let database = sbox.box.database_file(settings)
+    std.sys.Fs.make_dir_all(sbox.box.parent_dir(database))?
+    if !std.sys.Fs.exists(database)? { sbox.box.write_private(database, "") }
+    provide { std.tasks.PoolTasks, SqliteData(database), http.SseHub.Memory(http.SseHubConfig {}), hyper.Source.None } {
+        keep_copy(database, w.tables)?
+        let changes = migrate(w.heap, w.tables) catch { e => { std.sys.Stdio.eprintln("sbox-b: the database does not take the schema: ${e.why()}"); fail e } }
+        for line in changes { std.sys.Stdio.eprintln("migrated $line") }
+        check_sql(mut w.routes)
+        tell_issues(w)
+        let app = sbox.box.App.open(move settings, changes.contains("sandboxes: the table is missing"))
+        defer sbox.box.App.close(move app)
+        let plane = sbox.box.open_plane(app)
+        defer sbox.box.Plane.close(move plane)
+        serve(w, app, plane, options)?
+    }
+}

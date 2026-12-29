@@ -1,0 +1,129 @@
+namespace vein
+
+priv struct Query { words: Vec<(str, bool)>, at: u64 = 0 }
+
+const SIGNS: [str; 7] = [">=", "<=", "!=", ":", ">", "<", "="]
+
+priv fn query_words(q: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let now = std.bytes.Bytes.new()
+    let (quote, quoted): (u8, bool) = (0, false)
+    let b: [u8] = "$q "
+    for c in b {
+        if quote != 0 { if c == quote { quote = 0 } else { now.push_byte(c) }; continue }
+        if c == '"' || c == 39 { quote = c; quoted = true; continue }
+        let ends = c == ' ' || c == '\n' || c == '\t' || c == ')' || (c == '(' && now.len() == 0)
+        if !ends { now.push_byte(c); continue }
+        if now.len() > 0 || quoted { out.push((std.text.from_utf8_lossy(now), quoted)); now.clear(); quoted = false }
+        if c == '(' { out.push(("(", false)) } else if c == ')' { out.push((")", false)) }
+    }
+    if now.len() > 0 { out.push((std.text.from_utf8_lossy(now), quoted)) }
+    out
+}
+
+pub fn search(mut h: Heap, list: Val, q: str, keys: Val) -> Val {
+    let words = query_words(q)
+    if words.is_empty() { return list }
+    let out: Vec<Val> = []
+    for i in 0..list.len() {
+        let item = h.at(list, i)
+        let c = Query { words: words.clone() }
+        let yes = true
+        while c.at < c.words.len() { if !c.any_of(h, item, keys) { yes = false }; if c.at < c.words.len() { c.at += 1 } }
+        if yes { out.push(item) }
+    }
+    h.list(out)
+}
+
+priv fn Query.is(c: Query, w: str) -> bool { c.at < c.words.len() && !c.words[c.at].1 && c.words[c.at].0 == w }
+
+priv fn Query.any_of(mut c: Query, h: Heap, item: Val, keys: Val) -> bool {
+    let yes = c.all_of(h, item, keys)
+    while c.is("OR") { c.at += 1; if c.all_of(h, item, keys) { yes = true } }
+    yes
+}
+
+priv fn Query.all_of(mut c: Query, h: Heap, item: Val, keys: Val) -> bool {
+    let yes = true
+    while c.at < c.words.len() && !c.is("OR") && !c.is(")") { if c.is("AND") { c.at += 1; continue }; if !c.one(h, item, keys) { yes = false } }
+    yes
+}
+
+priv fn Query.one(mut c: Query, h: Heap, item: Val, keys: Val) -> bool {
+    if c.is("NOT") { c.at += 1; return c.at >= c.words.len() || !c.one(h, item, keys) }
+    if c.is("(") { c.at += 1; let yes = c.any_of(h, item, keys); if c.is(")") { c.at += 1 }; return yes }
+    let (w, quoted) = c.words[c.at].clone()
+    c.at += 1
+    if w.starts_with("-") && w.len() > 1 { return !fits(h, item, keys, w[1..w.len()], quoted) }
+    fits(h, item, keys, w, quoted)
+}
+
+priv fn fits(h: Heap, item: Val, keys: Val, w: str, quoted: bool) -> bool {
+    let b: [u8] = w
+    let n: u64 = 0
+    while n < b.len() && ((b[n] >= 'a' && b[n] <= 'z') || (b[n] >= 'A' && b[n] <= 'Z') || b[n] == '_') { n += 1 }
+    if n > 0 { for sign in SIGNS { if w[n..w.len()].starts_with(sign) && w.len() > n + sign.len() { let want = std.text.ascii_lower_str(w[n + sign.len()..w.len()].clone()); return holds(h, h.field(item, w[0..n]), sign, want) } } }
+    if n > 0 && n + 1 == w.len() && b[n] == ':' && !quoted { return true }
+    let part = std.text.ascii_lower_str(w)
+    for i in 0..keys.len() { if low_text(h, h.get(item, h.raw(h.at(keys, i)))).contains(part) { return true } }
+    false
+}
+
+priv fn low_text(h: Heap, v: Val) -> str {
+    let out = std.bytes.Bytes.new()
+    if v is .List { .. } { for i in 0..v.len() { if i > 0 { out.push_byte(' ') }; h.show(h.at(v, i), mut out) } } else { h.show(v, mut out) }
+    std.text.ascii_lower_str(std.bytes.Bytes.into_str_lossy(move out))
+}
+
+priv fn holds(h: Heap, v: Val, sign: str, want: str) -> bool {
+    let has = low_text(h, v)
+    if sign == ":" { return has.contains(want) }
+    let (a, b) = ((try std.num.parse_f64(has)).ok(), (try std.num.parse_f64(want)).ok())
+    let order = if a is .Some(x) && b is .Some(y) { if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { Ordering.Equal } } else { std.text.cmp(has, want) }
+    match sign { "=" => order is .Equal, "!=" => !(order is .Equal), _ if has.is_empty() => false, ">" => order is .Greater, "<" => order is .Less, ">=" => !(order is .Less), _ => !(order is .Greater) }
+}
+
+pub fn grouped(mut h: Heap, list: Val, keys: Val, shut: Val, depth: u64, path: str, mut out: Vec<Val>) {
+    if depth >= keys.len() { for i in 0..list.len() { out.push(h.at(list, i)) }; return }
+    let key = h.at(keys, depth)
+    let names: Vec<str> = []
+    let parts: Vec<Vec<Val>> = []
+    let at: Map<str, u64> = Map.new()
+    for i in 0..list.len() {
+        let item = h.at(list, i)
+        let v = h.get(item, h.raw(key))
+        let all: Vec<Val> = if v is .List { .. } && v.len() > 0 { [h.at(v, k) for k in 0..v.len()] } else if v is .List { .. } { [Val.Null] } else { [v] }
+        for one in all {
+            let name = std.bytes.Bytes.new()
+            h.show(one, mut name)
+            let s = std.bytes.Bytes.into_str_lossy(move name)
+            let k: u64 = at.lookup(s) ?? parts.len()
+            if k == parts.len() { at.insert(s.clone(), k); names.push(s); parts.push([]) }
+            parts[k].push(item)
+        }
+    }
+    for k in 0..parts.len() {
+        let inside = "$path/${h.text_of(key)}=${names[k]}"
+        let head: Vec<Val> = [h.str("group"), Val.Bool(true), h.str("key"), key, h.str("value"), h.str(names[k]), h.str("depth"), Val.of_u64(depth), h.str("count"), Val.of_u64(parts[k].len()), h.str("in"), h.str(inside)]
+        out.push(h.obj(head))
+        let hidden = false
+        for i in 0..shut.len() { if h.text_of(h.at(shut, i)) == inside { hidden = true } }
+        if hidden { continue }
+        let rest = h.list(parts[k].clone())
+        grouped(mut h, rest, keys, shut, depth + 1, inside, mut out)
+    }
+}
+
+pub fn outline(mut h: Heap, levels: Val) -> Val {
+    let now: Vec<u64> = []
+    let out: Vec<Val> = []
+    for i in 0..levels.len() {
+        let want = h.at(levels, i).num()
+        let deep: u64 = if want > 0.0 { std.num.min(want.to_u64(), now.len()) } else { 0 }
+        now.truncate(deep + 1)
+        if now.len() == deep { now.push(0) }
+        now[deep] += 1
+        out.push(h.str(std.text.join(["$n" for n in now], ".")))
+    }
+    h.list(out)
+}

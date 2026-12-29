@@ -1,0 +1,23 @@
+table: sandboxes
+group: Sandboxes
+doc: One sandbox that this server made. Podman runs the container, and this row says what it is for and how it goes.
+columns:
+  id: {type: text, pk: true, doc: "Twelve hex digits. The container has the same name."}
+  state: {type: text, not_null: true, options: [creating, cloning, starting, ready, stopped, error], doc: Where it is in its life. The server compares it with podman whenever someone asks for the list.}
+  kind: {type: text, not_null: true, options: [headed, headless], doc: "headed has a desktop, headless only a shell."}
+  image: {type: text, not_null: true, doc: The container image as it was asked for.}
+  mcp_port: {type: int, not_null: true, doc: The port of the desktop tools on this machine.}
+  quic_port: {type: int, not_null: true, doc: The UDP port of the video stream on this machine.}
+  exec_port: {type: int, not_null: true, doc: The port of the shell tools on this machine. 0 when the image has none.}
+  cpus: {type: int, not_null: true, doc: 0 is without a limit.}
+  memory: {type: text, not_null: true, doc: "The limit, such as 2048M."}
+  network: {type: bool, not_null: true, doc: Whether the container has a network.}
+  devices: {type: json, not_null: true, default: [], doc: Devices of this machine that it sees.}
+  error: {type: json, doc: "{code, message} when it did not start."}
+  backref: {type: json, doc: "{system, kind, id, label, url} of what asked for it."}
+  active: {type: bool, not_null: true, default: false, doc: Whether the MCP tools read, write and bash work in it. At most one is.}
+  created_at: {type: time, not_null: true, doc: When someone asked for it.}
+  updated_at: {type: time, not_null: true, doc: When its state changed last.}
+indexes:
+  sandboxes_by_age: [created_at desc]
+  sandboxes_active: {on: [active], unique: true, where: active = 1}

@@ -1,0 +1,47 @@
+component: shell-box
+group: Sandboxes
+doc: Runs commands in a sandbox, one at a time. Each one starts in a new shell.
+width: 560px
+height: 320px
+props:
+  lines: {type: list, required: true, doc: "Each one is {command, text, ok}."}
+  busy: {type: bool, doc: A command runs.}
+  off: {type: str, doc: Why no command can run now.}
+emits:
+  run: "{command}"
+state:
+  draft: ""
+on:
+  type: set draft = event.value
+  run: |
+    when trim(draft) != '' && !busy: emit run {command: draft}
+    when trim(draft) != '' && !busy: set draft = ''
+  key: |
+    when event.key == 'Enter' && trim(draft) != '' && !busy: emit run {command: draft}
+    when event.key == 'Enter' && trim(draft) != '' && !busy: set draft = ''
+template: |
+  <div class="sh">
+    <div class="sh-out" data-stick>
+      <p :if="!len(lines)" class="sh-none">{off || 'What a command says is here.'}</p>
+      <div :for="x, i in lines" :key={i}><b>$ {x.command}</b><pre class="{x.ok ? '' : 'is-bad'}">{x.text}</pre></div>
+      <p :if="busy" class="sh-none">It runs…</p>
+    </div>
+    <div class="sh-in"><span>$</span><input type="text" autocomplete="off" spellcheck="false" aria-label="A command" placeholder="uname -a" value={draft} disabled={off != null && off != ''} @input="type" @keydown="key"/><button type="button" @click="run" disabled={busy || trim(draft) == ''}>Run</button></div>
+  </div>
+css: |
+  .sh { display: flex; flex-direction: column; height: 100%; min-height: 0; border: 1px solid var(--border); border-radius: 10px; background: #0b0b0d; overflow: hidden; font: 12.5px/1.55 var(--mono); }
+  .sh-out { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; }
+  .sh-out b { color: var(--accent-soft); font-weight: 600; }
+  pre { margin: 2px 0 12px; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+  pre.is-bad { color: var(--pastel-red); }
+  .sh-none { margin: 0; color: var(--gray-dim); }
+  .sh-in { display: flex; align-items: center; gap: 9px; padding: 8px 8px 8px 14px; border-top: 1px solid var(--border); background: var(--panel); }
+  .sh-in span { color: var(--gray-dim); }
+  .sh-in input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; }
+  .sh-in button { border: 0; border-radius: 6px; padding: 5px 13px; background: var(--accent); color: #0b0b14; font: 700 12px var(--sans); cursor: pointer; }
+  .sh-in button:disabled { opacity: .35; cursor: default; }
+states:
+  - {name: Empty, props: {lines: []}}
+  - {name: Used, props: {lines: [{command: uname -s, text: Linux, ok: true}, {command: cat /nope, text: "cat: /nope: No such file or directory", ok: false}]}}
+  - {name: Runs, props: {busy: true, lines: [{command: uname -s, text: Linux, ok: true}]}}
+  - {name: Off, props: {lines: [], off: The sandbox is stopped.}}

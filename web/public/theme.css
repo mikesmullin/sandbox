@@ -1,0 +1,32 @@
+:root {
+  --bg: #080808; --panel: #161616; --panel-2: #242424;
+  --line: #1e1e1e; --line-2: #2e2e2e; --border: #272727;
+  --text: #f1f3f6; --muted: #8e94a2; --gray-dim: #6e717a; --mjs-gray: #595959;
+  --accent: #7c7ef8; --accent-soft: #a9accf;
+  --accent-tint: color-mix(in srgb, var(--accent) 10%, transparent); --accent-glow: color-mix(in srgb, var(--accent) 6%, transparent);
+  --ok: #22c55e; --err: #ef4444; --warn: #f2c14e;
+  --pastel-indigo: #b9bcd9; --pastel-violet: #c9bde0; --pastel-pink: #f0b8ce; --pastel-amber: #f5d8a6; --pastel-green: #a8e4b4; --pastel-teal: #7dcfc1; --pastel-cyan: #aecbe3; --pastel-red: #f2adab;
+  --mjs-yellow: var(--pastel-amber);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: ui-sans-serif, system-ui, sans-serif;
+  --mjs-sans: var(--sans);
+}
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); overflow: hidden; }
+a { color: inherit; text-decoration: none; }
+button, input, select, textarea { font: inherit; color: inherit; }
+* { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .22) transparent; }
+.ph { display: inline-block; line-height: 1; }
+.viz-c0 { --c: var(--accent); } .viz-c1 { --c: #00a888; } .viz-c2 { --c: #d28e05; } .viz-c3 { --c: #e24d8b; } .viz-c4 { --c: #338ced; } .viz-c5 { --c: #e76624; } .viz-cerr { --c: var(--err); }
+
+.vein-broken { padding: 8px 10px; border: 1px solid var(--err); border-radius: 6px; color: var(--pastel-red); font: 12px/1.5 var(--mono); max-width: 420px; }
+[data-canvas] { position: relative; overflow: clip; touch-action: none; }
+[data-canvas] > * { transform-origin: 0 0; will-change: transform; position: absolute; }
+[data-mark] { outline: 2px solid var(--accent) !important; outline-offset: 3px; }
+[data-frame] > [data-mark] { outline: none !important; }
+[data-sharp] > *, [data-sharp] * { will-change: auto !important; }
+[data-measure] * { content-visibility: visible !important; }
+
+[data-grow] { field-sizing: content; resize: none; }
+[data-on~="drag"] { touch-action: none; }

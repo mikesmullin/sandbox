@@ -1,0 +1,56 @@
+namespace sbox.box
+
+pub fn state_file(s: Settings) -> str { s.var("ORCHESTRATION_STATE_FILE") ?? "${s.root}/tmp/orchestration-state.json" }
+
+fn elems(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let .Some(list) = v.get_view(key) else { return [] }
+    items_of(list)
+}
+
+fn flag(v: std.json.Value, key: str, fallback: bool) -> bool {
+    match v.get_view(key) { .Some(x) => x.as_bool() ?? fallback, .None => fallback }
+}
+
+fn read_record(v: std.json.Value) -> Option<Record> {
+    let .Some(id) = field_str(v, "id") else { return .None }
+    let .Some(state) = field_str(v, "state") else { return .None }
+    let .Some(mcp) = field_u64(v, "mcpPort") else { return .None }
+    let .Some(quic) = field_u64(v, "quicPort") else { return .None }
+    let .Some(exec) = field_u64(v, "execPort") else { return .None }
+    let .Some(created_at) = field_str(v, "createdAt") else { return .None }
+    let .Some(updated_at) = field_str(v, "updatedAt") else { return .None }
+    let .Some(image) = field_str(v, "image") else { return .None }
+    let .Some(cpus) = field_u64(v, "cpus") else { return .None }
+    let .Some(memory) = field_str(v, "memory") else { return .None }
+    if mcp > 65_535 || quic > 65_535 || exec > 65_535 { return .None }
+    let repos: Vec<Repo> = []
+    for r in elems(v, "repos") {
+        let .Some(url) = field_str(r, "url") else { return .None }
+        repos.push(Repo { url, git_ref: field_str(r, "ref"), cloned: flag(r, "cloned", false), path: field_str(r, "path"), error: field_str(r, "error") })
+    }
+    let volumes: Vec<Volume> = []
+    for x in elems(v, "volumes") {
+        let .Some(mount) = field_str(x, "mount") else { return .None }
+        let .Some(mode) = field_str(x, "mode") else { return .None }
+        volumes.push(Volume { bind: (field_str(x, "type") ?? "") == "bind", name: field_str(x, "name") ?? "", path: field_str(x, "path") ?? "", mount, mode, created: flag(x, "created", false) })
+    }
+    let transitions: Vec<Transition> = []
+    for t in elems(v, "transitions") { transitions.push(Transition { state: field_str(t, "state") ?? "", at: field_str(t, "at") ?? "" }) }
+    let devices: Vec<str> = []
+    for d in elems(v, "devices") { if d.as_str() is .Some(s) { devices.push(s) } }
+    .Some(Record {
+        id, state, mcp_port: mcp.to_u16(), quic_port: quic.to_u16(), exec_port: exec.to_u16(), repos, volumes, created_at, image,
+        kind: if (field_str(v, "kind") ?? "headed") == "headless" { .Headless } else { .Headed },
+        cpus, memory, network: flag(v, "network", true), devices, transitions, updated_at, error: copy_of(v, "error"),
+        backref: match present(v, "backref") { .Some(b) => .Some(b.to_owned()), .None => .None },
+    })
+}
+
+pub fn import_records(path: str) needs { sbox.Data, std.sys.Fs, std.sys.Stdio } {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(std.sys.Fs.read_text(path) ?? "")
+    let .Some(doc) = parsed else { return }
+    let active = field_str(doc, "activeId") ?? ""
+    let count: u64 = 0
+    for (id, v) in pairs_of(copy_of(doc, "sandboxes")) { if read_record(v) is .Some(r) { keep(record_steps(r, id == active), id); count += 1 } }
+    std.sys.Stdio.eprintln("[orchestration] took over $count sandboxes from $path")
+}

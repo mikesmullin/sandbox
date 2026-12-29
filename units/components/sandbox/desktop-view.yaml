@@ -1,0 +1,33 @@
+component: desktop-view
+group: Sandboxes
+doc: "The desktop of a sandbox. It is a small picture to look at, which costs almost nothing. With `control` it is in full size and takes the mouse and the keyboard."
+width: 480px
+props:
+  id: {type: str, required: true, doc: The id of the sandbox.}
+  control: {type: bool, doc: In full size. Only one or a few at once.}
+  ready: {type: bool, default: true, doc: A desktop that is not ready has no picture yet.}
+  why: {type: str, default: The desktop is starting…, doc: What to say while it is not ready.}
+  icon: {type: icon, default: desktop}
+template: |
+  <div class="dv {control ? 'is-full' : ''}">
+    <canvas :if="ready && control" :key="'full ' + id" class="dv-pic" tabindex="0" width="1280" height="800" aria-label="The desktop of {id}. It takes the mouse and the keyboard." data-screen="/api/containers/{id}/screen"/>
+    <img :if="ready && !control" :key="'small ' + id" class="dv-pic" alt="The desktop of {id}" data-live="/api/containers/{id}/screen"/>
+    <p class="dv-note"><i class="ph ph-{icon}"/><span :if="!ready">{why}</span><span :if="ready" class="dv-wait">Connecting to the desktop…</span><span :if="ready" class="dv-lost">The desktop does not answer. It tries again.</span></p>
+  </div>
+css: |
+  .dv { position: relative; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; background: #0b0b0d; }
+  .dv-pic { position: relative; z-index: 1; display: block; width: 100%; height: 100%; object-fit: contain; outline: none; }
+  .dv.is-full { overflow: visible; height: 100%; aspect-ratio: auto; display: flex; align-items: flex-start; justify-content: center; background: none; }
+  .is-full .dv-pic { width: auto; height: auto; max-width: 100%; max-height: 100%; }
+  .is-full .dv-pic:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .dv-pic:not([data-state=live]) { opacity: 0; }
+  .dv-note { position: absolute; inset: 0; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; color: var(--gray-dim); font-size: 12.5px; text-align: center; }
+  .dv-note .ph { font-size: 26px; }
+  .dv-lost { display: none; }
+  .dv-pic[data-state=lost] ~ .dv-note .dv-lost { display: inline; }
+  .dv-pic[data-state=lost] ~ .dv-note .dv-wait { display: none; }
+states:
+  - {name: Small, props: {id: 1a2b3c4d5e6f}}
+  - {name: Full size, props: {id: 1a2b3c4d5e6f, control: true}}
+  - {name: Starting, props: {id: 1a2b3c4d5e6f, ready: false}}
+  - {name: Failed, props: {id: 1a2b3c4d5e6f, ready: false, why: The container did not start., icon: warning}}

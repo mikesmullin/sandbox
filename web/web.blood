@@ -1,0 +1,120 @@
+namespace vein.web
+
+@derive(Copy)
+priv struct Canvas { dom: u32, child: u32, x: f64, y: f64, z: f64 }
+priv struct State { app: vein.App, canvases: Vec<Canvas> }
+
+priv fn with<R>(handle: u64, move other: R, f: (mut State) -> R) -> R {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return move other }
+    defer { std.hot.box_put<State>(handle, move s) }
+    f(mut s)
+}
+
+@export("vein_open") pub fn vein_open() -> u64 { std.hot.box_new<State>(State { app: vein.App.new(), canvases: [] }) }
+
+@export("vein_load") pub fn vein_load(h: u64, json: [u8]) -> bool {
+    with(h, false, { mut s => (try s.app.load(json)).is_ok() })
+}
+
+@export("vein_page") pub fn vein_page(h: u64, name: [u8], route: [u8]) {
+    with(h, (), { mut s =>
+        s.app.rt.route = s.app.rt.heap.parse(route) ?? vein.Val.Null
+        s.app.open(std.text.from_utf8_lossy(name))
+    })
+}
+
+@export("vein_has") pub fn vein_has(h: u64, name: [u8]) -> bool {
+    with(h, false, { mut s => match s.app.lib.find(std.text.from_utf8_lossy(name)) { .Some(i) => s.app.lib.units[i].kind is .Page, .None => false } })
+}
+
+@export("vein_event") pub fn vein_event(h: u64, dom: u32, name: [u8], payload: [u8]) -> bool {
+    with(h, false, { mut s => s.app.event(dom, std.text.from_utf8_lossy(name), payload) })
+}
+
+@export("vein_tell") pub fn vein_tell(h: u64, handler: [u8], payload: [u8]) {
+    with(h, (), { mut s => s.app.tell(std.text.from_utf8_lossy(handler), payload) })
+}
+
+@export("vein_answer") pub fn vein_answer(h: u64, into: [u8], status: u32, body: [u8]) {
+    with(h, (), { mut s => s.app.answer(std.text.from_utf8_lossy(into), status, body) })
+}
+
+@export("vein_draw") pub fn vein_draw(h: u64, now: f64) -> u32 {
+    with(h, 0, { mut s =>
+        s.app.rt.now = (now / 1000.0).floor() * 1000.0
+        s.app.draw()
+        s.app.settle()
+        s.app.draw()
+        for c in s.app.rt.cmds { s.app.rt.out.push_byte(vein.OP_DO); vein.op_text(mut s.app.rt.out, c) }
+        s.app.rt.cmds.clear()
+        s.follow()
+        s.app.rt.out.len().to_u32()
+    })
+}
+
+@export("vein_read") pub fn vein_read(h: u64, mut out: [u8]) {
+    with(h, (), { mut s =>
+        let from = s.app.rt.out.view_of()
+        for i in 0..std.num.min(out.len(), from.len()) { out[i] = from[i] }
+        s.app.rt.out.clear()
+    })
+}
+
+@export("vein_canvas") pub fn vein_canvas(h: u64, dom: u32, kind: u32, a: f64, b: f64, x: f64, y: f64) {
+    with(h, (), { mut s =>
+        let at = s.canvases.find_index({ c => c.dom == dom }) ?? s.canvases.len()
+        if at == s.canvases.len() { s.canvases.push(Canvas { dom, child: s.child_of(dom), x: 0.0, y: 0.0, z: 1.0 }) }
+        if kind == 0 { s.canvases[at].x += a; s.canvases[at].y += b }
+        else if kind == 1 {
+            let was = s.canvases[at].z
+            let z = if was * a < 0.1 { 0.1 } else if was * a > 4.0 { 4.0 } else { was * a }
+            s.canvases[at].x = x - (x - s.canvases[at].x) * z / was
+            s.canvases[at].y = y - (y - s.canvases[at].y) * z / was
+            s.canvases[at].z = z
+        } else { s.canvases[at].x = x; s.canvases[at].y = y; s.canvases[at].z = a }
+        s.place(at)
+    })
+}
+
+@export("vein_canvas_get") pub fn vein_canvas_get(h: u64, dom: u32, which: u32) -> f64 {
+    with(h, 0.0, { mut s =>
+        for c in s.canvases { if c.dom == dom { return if which == 0 { c.x } else if which == 1 { c.y } else { c.z } } }
+        if which == 2 { 1.0 } else { 0.0 }
+    })
+}
+
+priv fn State.child_of(s: State, dom: u32) -> u32 {
+    let at = s.app.rt.by_dom.get_cloned(dom.to_u64()) ?? 0
+    if at == 0 || !s.app.rt.old.has_attr(at, "data-canvas") { return 0 }
+    let kid = s.app.rt.old.nodes[at.to_u64()].first
+    s.app.rt.old.nodes[kid.to_u64()].dom
+}
+
+priv fn State.place(mut s: State, at: u64) {
+    let (child, x, y, z) = (s.canvases[at].child, s.canvases[at].x, s.canvases[at].y, s.canvases[at].z)
+    if child == 0 { return }
+    s.app.rt.out.push_byte(vein.OP_STYLE)
+    s.app.rt.out.push_u32_le(child)
+    vein.op_text(mut s.app.rt.out, "transform")
+    vein.op_text(mut s.app.rt.out, "translate(${vein.fixed(x, 1)}px,${vein.fixed(y, 1)}px) scale(${vein.fixed(z, 3)})")
+}
+
+@export("vein_css") pub fn vein_css(h: u64) -> u32 {
+    with(h, 0, { mut s =>
+        for u in s.app.lib.units { s.app.rt.out.push_str(u.css); s.app.rt.out.push_str("\n") }
+        s.app.rt.out.len().to_u32()
+    })
+}
+
+@export("vein_tick") pub fn vein_tick(h: u64) -> bool { with(h, false, { mut s => s.app.tick() }) }
+
+priv fn State.follow(mut s: State) {
+    let here: Vec<Canvas> = [c for c in s.canvases if s.child_of(c.dom) != 0]
+    s.canvases = here
+    for i in 0..s.canvases.len() {
+        let child = s.child_of(s.canvases[i].dom)
+        if child != s.canvases[i].child { s.canvases[i].child = child; s.place(i) }
+    }
+}
+
+pub fn root() {}

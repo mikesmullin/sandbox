@@ -1,0 +1,13 @@
+table: volumes
+group: Sandboxes
+doc: One volume or folder of this machine that a sandbox sees.
+key: [sandbox_id, position]
+columns:
+  sandbox_id: {type: text, not_null: true, ref: sandboxes.id, on_delete: cascade, doc: The sandbox.}
+  position: {type: int, not_null: true, doc: Its place in the order of the request.}
+  type: {type: text, not_null: true, options: [volume, bind], doc: "volume is one of podman, bind is a folder of this machine."}
+  name: {type: text, not_null: true, doc: The name of the volume. Empty for a folder.}
+  path: {type: text, not_null: true, doc: The folder of this machine. Empty for a volume.}
+  mount: {type: text, not_null: true, doc: Where it is in the sandbox.}
+  mode: {type: text, not_null: true, options: [ro, rw], doc: Whether the sandbox can write to it.}
+  created: {type: bool, not_null: true, doc: Whether this sandbox made the volume.}

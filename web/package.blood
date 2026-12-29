@@ -1,0 +1,7 @@
+Package {
+    name: "vein.web"
+    entry: "vein.web.root"
+    caps: []
+    ffi: Ffi { symbols: ["vein_*"] }
+    deps: [Dep { name: "vein" }]
+}

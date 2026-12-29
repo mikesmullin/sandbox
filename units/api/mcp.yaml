@@ -1,0 +1,18 @@
+api: mcp
+base: /mcp
+error_form: coded
+doc: The tools for an agent. They make sandboxes and work in the active one.
+routes:
+  call:
+    post: ""
+    doc: One JSON-RPC message of the Model Context Protocol. It needs the token in .sbox-lan-token.
+    in:
+      authorization: {type: str, at: header, doc: Bearer and the token.}
+      jsonrpc: {type: str, example: "2.0"}
+      id: {type: any, example: 1}
+      method: {type: str, example: tools/list}
+      params: {type: any}
+    run: box.mcp
+    errors:
+      unauthorized: {status: 401, message: Bearer token required}
+    out: any

@@ -1,0 +1,90 @@
+namespace vein
+
+@derive(Eq, Show)
+pub struct BadYaml { pub why: str }
+
+pub fn Heap.yaml(mut h: Heap, src: str) -> Val fails { BadYaml } {
+    let doc = yaml.Doc.parse(src) catch { e => fail BadYaml { why: "line ${e.line}, column ${e.col}: ${e.msg}" } }
+    let .Some(root) = doc.root_id() else { return Val.Null }
+    h.from_node(doc, root, 0)?
+}
+
+priv fn Heap.from_node(mut h: Heap, doc: yaml.Doc, id: yaml.NodeId, depth: u64) -> Val fails { BadYaml } {
+    if depth > 60 { fail BadYaml { why: "nested deeper than 60" } }
+    match doc.kind(id) {
+        .Doc => match doc.first_child(id) { .Some(k) => h.from_node(doc, k, depth + 1)?, .None => Val.Null },
+        .Alias => match doc.resolve(id) { .Some(k) => h.from_node(doc, k, depth + 1)?, .None => fail BadYaml { why: "an alias names no anchor" } },
+        .Scalar => {
+            let text = doc.as_str(id) ?? ""
+            if doc.scalar_style(id) is .Plain { h.plain(text) } else { h.str(text) }
+        },
+        .Seq | .Map => {
+            let items: Vec<Val> = []
+            let at = doc.first_child(id)
+            while at is .Some(k) {
+                if doc.kind(id) == .Map && items.len() % 2 == 0 { let name = doc.as_str(k) ?? ""; items.push(h.str(name)) }
+                else { items.push(h.from_node(doc, k, depth + 1)?) }
+                at = doc.next_child(id, k)
+            }
+            if doc.kind(id) == .Map { h.obj(items) } else { h.list(items) }
+        },
+    }
+}
+
+priv fn Heap.plain(mut h: Heap, s: str) -> Val {
+    match s {
+        "" | "~" | "null" => return Val.Null,
+        "true" => return Val.Bool(true),
+        "false" => return Val.Bool(false),
+        _ => {},
+    }
+    let b: [u8] = s
+    if (b[0] >= '0' && b[0] <= '9') || (b[0] == '-' && b.len() > 1) {
+        if (try h.parse(b)).ok() is .Some(v) && v is .Num(_) { return v }
+    }
+    h.str(s)
+}
+
+pub fn Heap.yaml_str(h: Heap, v: Val) -> str {
+    let out = std.bytes.Bytes.new()
+    if v.len() > 0 && !(v is .Str { .. }) { h.yaml_block(v, 0, mut out) } else { h.yaml_leaf(v, 0, mut out); out.push_str("\n") }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn pad(n: u64, mut out: std.bytes.Bytes) { for _ in 0..n { out.push_str("  ") } }
+priv fn is_nest(v: Val) -> bool { (v is .List { .. } || v is .Obj { .. }) && v.len() > 0 }
+
+priv fn Heap.yaml_block(h: Heap, v: Val, depth: u64, mut out: std.bytes.Bytes) {
+    let is_list = v is .List { .. }
+    for i in 0..v.len() {
+        pad(depth, mut out)
+        let x = if is_list { h.at(v, i) } else { h.val_at(v, i) }
+        if is_list { out.push_str("-") } else { h.yaml_text(h.text_of(h.key_at(v, i)), 0, false, mut out); out.push_str(":") }
+        if is_nest(x) { out.push_str("\n"); h.yaml_block(x, depth + 1, mut out) } else { out.push_str(" "); h.yaml_leaf(x, depth + 1, mut out); out.push_str("\n") }
+    }
+}
+
+priv fn Heap.yaml_leaf(h: Heap, v: Val, depth: u64, mut out: std.bytes.Bytes) {
+    match v { .Str { .. } => h.yaml_text(h.text_of(v), depth, true, mut out), _ => out.push_str(h.json_str(v)) }
+}
+
+priv fn Heap.yaml_text(h: Heap, s: str, depth: u64, may_block: bool, mut out: std.bytes.Bytes) {
+    let b: [u8] = s
+    if may_block && depth > 0 && b.len() > 1 && b[b.len() - 1] == '\n' && b[b.len() - 2] != '\n' && b[0] > ' ' && !b.any({ c => (c < ' ' && c != '\n') || c == 127 }) {
+        out.push_str("|\n")
+        let body = s[0..s.len() - 1].clone()
+        let lines = body.split("\n")
+        for i in 0..lines.len() { if !lines[i].is_empty() { pad(depth, mut out); out.push_str(lines[i]) }; if i + 1 < lines.len() { out.push_str("\n") } }
+        return
+    }
+    if is_plain(b) { out.push_str(s) } else { let own = Heap.new(); let q = own.str(s); out.push_str(own.json_str(q)) }
+}
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn is_plain(b: [u8]) -> bool {
+    if b.len() == 0 || b[b.len() - 1] == ' ' { return false }
+    if !letter(b[0]) || !b.all({ c => letter(c) || (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '.' || c == '/' }) { return false }
+    let low = std.text.ascii_lower_str(std.text.from_utf8_lossy(b))
+    !["true", "false", "null", "yes", "no", "on", "off", "y", "n"].any({ w => w == low })
+}

@@ -1,0 +1,36 @@
+namespace sbox.box
+
+const CAPACITY: u64 = 2_000
+const MAX_FIELD: u64 = 4_000
+
+pub fn journal_record(app: App, tool: str, args: std.json.Value, ok: bool, summary: str, took_ms: u64) needs { std.sys.Clock, std.sys.Stdio, sbox.Data } {
+    let kept = [(k.clone(), if v is .Str { value } { js(shorten(value)) } else { v.clone() }) for (k, v) in pairs_of(args)]
+    let safe = if args.is_object() { jo(kept) } else { args.clone() }
+    keep([
+        sbox.Step { sql: "INSERT INTO journal (at, tool, args, ok, summary, duration_ms) VALUES (?, ?, ?, ?, ?, ?)", params: [t(now_iso()), t(tool), t(safe.encode()), yes(ok), t(shorten(summary)), n(took_ms)] },
+        sbox.Step { sql: "DELETE FROM journal WHERE seq <= (SELECT max(seq) FROM journal) - $CAPACITY" },
+    ], "the journal")
+    app.pulses.with { p => { p.journal += 1 } }
+}
+
+pub fn summarize(result: std.json.Value) -> str {
+    let .Some(blocks) = result.get_view("content") else { return result.encode() }
+    if !blocks.is_array() { return result.encode() }
+    let parts: Vec<str> = []
+    for i in 0..blocks.len() {
+        let .Some(b) = blocks.at_view(i) else { continue }
+        match field_str(b, "type") ?? "" {
+            "text" => parts.push(field_str(b, "text") ?? "")
+            "image" => parts.push("[image/png, ${(field_str(b, "data") ?? "").len() * 3 / 4 / 1024} KB]")
+            _ => parts.push("[content]")
+        }
+    }
+    std.text.join(parts, "\n")
+}
+
+fn shorten(s: str) -> str {
+    if s.len() <= MAX_FIELD { return s.clone() }
+    let cut = MAX_FIELD
+    while cut > 0 && !s.is_char_boundary(cut) { cut -= 1 }
+    "${s[0..cut]}… [${s.len() - cut} bytes truncated]"
+}

@@ -1,0 +1,88 @@
+api: driver
+base: /api/orchestration
+error_form: coded
+doc: The tools inside of a sandbox. docs/mcp-driver.md is the contract.
+routes:
+  gui_tools:
+    get: /sandboxes/{id}/mcp/tools
+    doc: The desktop tools of a sandbox.
+    in:
+      id: {type: str}
+    run: box.gui_tools
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      sandbox_not_ready: {status: 409, message: The sandbox does not answer yet., fix: Read its state until it is ready.}
+      upstream_error: {status: 502, message: The sandbox gave no proper answer.}
+      upstream_timeout: {status: 504, message: The call took too long. It may still have run.}
+    out: {ok: bool, tools: any}
+  gui_tool:
+    post: /sandboxes/{id}/mcp/tools/{name}
+    doc: Runs one desktop tool.
+    in:
+      id: {type: str}
+      name: {type: str, example: get_desktop_state}
+      arguments: {type: any, doc: What the tool takes, example: {}}
+    run: box.gui_tool
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      sandbox_not_ready: {status: 409, message: The sandbox does not answer yet., fix: Read its state until it is ready.}
+      upstream_error: {status: 502, message: The sandbox gave no proper answer.}
+      upstream_timeout: {status: 504, message: The call took too long. It may still have run.}
+      upstream_rejected: {status: 400, message: The tool refused the call.}
+    out: {ok: bool, result: any}
+  gui_rpc:
+    post: /sandboxes/{id}/mcp/rpc
+    doc: Sends one JSON-RPC message to the desktop server of a sandbox.
+    in:
+      id: {type: str}
+      method: {type: str, example: tools/list}
+      params: {type: any}
+    run: box.gui_rpc
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      sandbox_not_ready: {status: 409, message: The sandbox does not answer yet., fix: Read its state until it is ready.}
+      upstream_error: {status: 502, message: The sandbox gave no proper answer.}
+      upstream_timeout: {status: 504, message: The call took too long. It may still have run.}
+      upstream_rejected: {status: 400, message: The server in the sandbox refused the call.}
+    out: {ok: bool, result: any}
+  exec_tools:
+    get: /sandboxes/{id}/exec/tools
+    doc: The shell tools of a sandbox.
+    in:
+      id: {type: str}
+    run: box.exec_tools
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      sandbox_not_ready: {status: 409, message: The sandbox does not answer yet., fix: Read its state until it is ready.}
+      upstream_error: {status: 502, message: The sandbox gave no proper answer.}
+      upstream_timeout: {status: 504, message: The call took too long. It may still have run.}
+    out: {ok: bool, tools: any}
+  exec_bash:
+    post: /sandboxes/{id}/exec/tools/bash
+    doc: Runs a command in the shell of a sandbox.
+    in:
+      id: {type: str}
+      arguments: {type: any, doc: What the tool takes, example: {command: uname -a}}
+    run: box.exec_bash
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      sandbox_not_ready: {status: 409, message: The sandbox does not answer yet., fix: Read its state until it is ready.}
+      upstream_error: {status: 502, message: The sandbox gave no proper answer.}
+      upstream_timeout: {status: 504, message: The call took too long. It may still have run.}
+      upstream_rejected: {status: 400, message: The tool refused the call.}
+    out: {ok: bool, result: any}
+  exec_rpc:
+    post: /sandboxes/{id}/exec/rpc
+    doc: Sends one JSON-RPC message to the shell server of a sandbox.
+    in:
+      id: {type: str}
+      method: {type: str, example: tools/list}
+      params: {type: any}
+    run: box.exec_rpc
+    errors:
+      not_found: {status: 404, message: There is no such sandbox.}
+      sandbox_not_ready: {status: 409, message: The sandbox does not answer yet., fix: Read its state until it is ready.}
+      upstream_error: {status: 502, message: The sandbox gave no proper answer.}
+      upstream_timeout: {status: 504, message: The call took too long. It may still have run.}
+      upstream_rejected: {status: 400, message: The server in the sandbox refused the call.}
+    out: {ok: bool, result: any}

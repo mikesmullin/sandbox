@@ -1,0 +1,115 @@
+page: home
+doc: Every sandbox with a small picture of its desktop. An open one is in full size and takes the mouse and the keyboard.
+state:
+  list: {}
+  one: {}
+  made: {}
+  gone: {}
+  ran: {}
+  config: {}
+  going: []
+  making: false
+  tab: All
+  lines: []
+  asked: ""
+  sel: "= $route.query.box ?? ''"
+derive:
+  rows: "list.data.sandboxes ?? []"
+  ready: "filter(rows, b => b.state == 'ready')"
+  shown: "tab == 'All' ? rows : tab == 'Stopped' ? filter(rows, b => b.state == 'stopped' || b.state == 'error') : filter(rows, b => b.state != 'stopped' && b.state != 'error')"
+  box: "find(rows, b => b.id == sel)"
+  more: "one.data.id == sel ? one.data : box"
+  desk: "box.kind == 'headed'"
+  port: "config.data.viewer.port"
+  problems: "made.ok == false ? (made.data.error.details.errors ?? [made.data.error.message ?? 'The server does not answer.']) : []"
+  facts: "flat([[{name: 'Image', value: more.image}, {name: 'Limits', value: more.memory ? (more.cpus ? plural(more.cpus, 'CPU') : 'all CPUs') + ', ' + more.memory : ''}, {name: 'Desktop tools', value: more.mcpUrl}, {name: 'Shell tools', value: more.execUrl}, {name: 'For', value: more.backref.label}, {name: 'Error', value: more.error.message}], map(more.repos ?? [], r => {name: 'Repository', value: r.url + (r.ref ? ' at ' + r.ref : '') + (r.error ? ': ' + r.error : r.path ? ' → ' + r.path : '')}), map(more.volumes ?? [], v => {name: 'Mount', value: (v.path ?? v.name) + ' → ' + v.mount + ', ' + v.mode})])"
+on:
+  load: |
+    title 'Sandboxes'
+    call sandboxes_list -> list
+    call containers_config -> config
+    when sel: call sandboxes_sandbox {id: sel} -> one
+  again: call sandboxes_list -> list
+  list_done: after 10000 again
+  route: |
+    when ($route.query.box ?? '') != sel: set lines = []
+    set sel = $route.query.box ?? ''
+    when $route.query.box: call sandboxes_sandbox {id: $route.query.box} -> one
+  live: |
+    when event.topic == 'sandboxes' || event.topic == 'all': call sandboxes_list -> list
+    when sel && (event.topic == 'sandboxes' || event.topic == 'all'): call sandboxes_sandbox {id: sel} -> one
+  tab: set tab = event.value
+  new: |
+    set making = !making
+    set made = {}
+  create: call sandboxes_create event -> made
+  made_done: |
+    when made.ok: set making = false
+    when made.ok: call sandboxes_list -> list
+  drop: |
+    set going = going + [event.id]
+    set gone = {}
+    call sandboxes_destroy {id: event.id} -> gone
+  gone_done: |
+    when gone.ok == false: set going = []
+    call sandboxes_list -> list
+  run: |
+    set asked = event.command
+    call driver_exec_bash {id: sel, arguments: {command: event.command}} -> ran
+  ran_done: "set lines = lines + [{command: asked, text: ran.ok ? join(map(ran.data.result.content ?? [], c => c.text ?? ''), '\n') : ran.data.error.message ?? 'The server does not answer.', ok: ran.ok && !ran.data.result.isError}]"
+  copy: copy event.text
+  token: copy one.data.token
+  key: "when event.key == 'Escape' && sel: go '/'"
+template: |
+  <div class="page">
+    <AppBar page="home" title="{list.ok ? len(rows) + (len(rows) == 1 ? ' sandbox' : ' sandboxes') + ', ' + len(ready) + ' ready' : ''}"/>
+    <section :if="sel" class="one">
+      <header class="head"><a class="quiet" href="/"><i class="ph ph-arrow-left"/>All sandboxes</a><h1>{sel}</h1><StateDot :if="box" state={box.state}/><p :if="box && desk && box.state == 'ready'">Click the picture, and your mouse and keyboard work in the sandbox. Click beside it to get them back.</p></header>
+      <EmptyNote :if="list.ok && !box" title="This sandbox is not there any more" text="Somebody destroyed it, or podman removed its container."/>
+      <div :if="box" class="body">
+        <div class="stage {desk ? '' : 'is-shell'}">
+          <DesktopView :if="desk" :key="'desk ' + sel" id={sel} control ready={box.state == 'ready'} why={box.state == 'stopped' ? 'It is stopped.' : box.state == 'error' ? box.error.message ?? 'It did not start.' : 'The desktop is starting…'}/>
+          <ShellBox :else :key="'shell ' + sel" lines={lines} busy={ran.loading ?? false} off={box.state == 'ready' ? '' : 'The sandbox is ' + box.state + '.'} @run="run"/>
+        </div>
+        <aside class="side">
+          <FactList items={facts} @copy="copy"/>
+          <div class="acts"><button type="button" class="quiet" disabled={!one.data.token} title="Copy the token of its tools" @click="token"><i class="ph ph-key"/>Copy token</button><a :if="desk && port && box.state == 'ready'" class="quiet" target="_blank" href="http://127.0.0.1:{port}/s/{sel}/open"><i class="ph ph-video-camera"/>Video viewer</a></div>
+          <h5>History</h5>
+          <StateTrail items={more.transitions ?? []} now={$now}/>
+          <div :if="desk && box.state == 'ready'" class="mini"><h5>Shell</h5><ShellBox :key="'mini ' + sel" lines={lines} busy={ran.loading ?? false} @run="run"/></div>
+        </aside>
+      </div>
+    </section>
+    <section :else class="all">
+      <header class="head"><TabBar tabs={['All', 'Running', 'Stopped']} value={tab} @pick="tab"/><span class="gap"/><button type="button" class="main" @click="new"><i class="ph ph-{making ? 'x' : 'plus'}"/>{making ? 'Close' : 'New sandbox'}</button></header>
+      <div :if="making" class="form"><SandboxForm busy={made.loading ?? false} problems={problems} @create="create" @close="new"/></div>
+      <p :if="gone.ok == false" class="bad">{gone.data.error.message ?? 'The server does not answer.'}</p>
+      <p :if="list.ok == false" class="bad">{list.data.error.message ?? 'The server does not answer. The page looks again by itself.'}</p>
+      <EmptyNote :if="list.ok && !len(shown)" title={len(rows) ? 'None of them' : 'No sandbox yet'} text={len(rows) ? '' : 'A new one is an isolated container with a shell, and with a desktop when you want one.'}/>
+      <div class="wall"><SandboxTile :for="b in shown" :key="b.id" box={b} now={$now} busy={contains(going, b.id)} @drop="drop"/></div>
+    </section>
+  </div>
+css: |
+  .page { height: 100%; display: flex; flex-direction: column; }
+  .all { flex: 1; min-height: 0; overflow: auto; }
+  .head { display: flex; align-items: center; gap: 12px; padding: 11px 16px; }
+  .head h1 { margin: 0; font: 600 14px var(--mono); }
+  .head p { margin: 0; color: var(--gray-dim); font-size: 12.5px; }
+  .gap { flex: 1; }
+  .quiet, .main { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: 7px; font-size: 12.5px; cursor: pointer; }
+  .quiet { border: 1px solid var(--border); background: transparent; color: var(--text); }
+  .quiet:hover { background: var(--panel-2); }
+  .quiet:disabled { opacity: .5; cursor: default; }
+  .main { border: 0; background: var(--accent); color: #0b0b14; font-weight: 700; }
+  .form { max-width: 720px; padding: 0 16px 16px; }
+  .wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); align-items: start; gap: 14px; padding: 4px 16px 20px; }
+  .bad { margin: 0; padding: 0 16px 10px; color: var(--pastel-red); font-size: 12.5px; }
+  .one { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .one .head { border-bottom: 1px solid var(--border); }
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; }
+  .stage { min-height: 0; min-width: 0; padding: 14px; overflow: hidden; }
+  .side { min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 14px; padding: 14px; border-left: 1px solid var(--border); background: var(--panel); }
+  .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .mini { height: 300px; flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; }
+  h5 { margin: 4px 0 -4px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--gray-dim); }
+  @media (max-width: 900px) { .body { grid-template-columns: 1fr; overflow: auto; } .side { border-left: 0; } .stage { height: 60vh; } }

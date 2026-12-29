@@ -1,0 +1,35 @@
+page: journal
+doc: What the agents did with the MCP tools, the newest first.
+state:
+  list: {}
+  open: null
+  find: "= $route.query.find ?? ''"
+derive:
+  rows: "list.data ?? []"
+  shown: "find ? filter(rows, r => contains(lower(r.tool + ' ' + json(r.args) + ' ' + r.summary), lower(find))) : rows"
+  failed: "len(filter(rows, r => !r.ok))"
+on:
+  load: |
+    title 'Journal'
+    call journal_latest {limit: 300} -> list
+  live: "when event.topic == 'journal' || event.topic == 'all': call journal_latest {limit: 300} -> list"
+  find: |
+    set find = event.value
+    query {find: find}
+  pick: "set open = open == event.seq ? null : event.seq"
+template: |
+  <div class="page">
+    <AppBar page="journal" title="{list.ok ? plural(len(rows), 'call') + (failed ? ', ' + failed + ' failed' : '') : ''}"/>
+    <div class="body">
+      <input class="find" type="search" aria-label="Find a call" placeholder="Find a tool, a command or an answer" value={find} @input="find"/>
+      <p :if="list.ok == false" class="bad">{list.data.error ?? 'The server does not answer.'}</p>
+      <EmptyNote :if="list.ok && !len(shown)" icon="list-magnifying-glass" title={len(rows) ? 'No call has this text' : 'No tool was called yet'} text={len(rows) ? '' : 'An agent that uses /mcp leaves its calls here.'}/>
+      <div :if="len(shown)" class="rows"><JournalRow :for="r in shown" :key="r.seq" entry={r} now={$now} open={open == r.seq} @pick="pick"/></div>
+    </div>
+  </div>
+css: |
+  .page { height: 100%; display: flex; flex-direction: column; }
+  .body { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; }
+  .find { width: 100%; max-width: 420px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); font-size: 13px; }
+  .rows { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  .bad { color: var(--pastel-red); font-size: 12.5px; }

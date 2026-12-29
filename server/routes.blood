@@ -1,0 +1,504 @@
+namespace sbox
+
+pub struct Input { pub name: str, pub at: str, pub ty: str, pub required: bool, pub spec: vein.Val }
+pub struct Rule { pub cond: u32, pub code: str }
+pub struct Failure { pub code: str, pub status: u16, pub message: str, pub fix: str }
+
+pub struct Route {
+    pub api: str
+    pub name: str
+    pub file: str
+    pub method: http.Method
+    pub verb: str
+    pub path: str
+    pub unit: vein.Val
+    pub heap: vein.Heap = vein.Heap.new()
+    pub code: vein.Code = vein.Code.new()
+    pub inputs: Vec<Input> = []
+    pub rules: Vec<Rule> = []
+    pub set: Vec<(str, u32)> = []
+    pub sql: Vec<(str, Vec<str>)> = []
+    pub must: Vec<str> = []
+    pub parts: Vec<(str, str, Vec<str>)> = []
+    pub run: str = ""
+    pub one: bool = false
+    pub none: str = ""
+    pub unique: str = ""
+    pub foreign: str = ""
+    pub failures: Vec<Failure> = []
+    pub touches: Vec<str> = []
+    pub casts: Vec<(str, str)> = []
+    pub part_casts: Vec<Vec<(str, str)>> = []
+    pub status: u16 = 200
+    pub max_body: u64 = 1_000_000
+    pub errors: str = ""
+    pub issues: Vec<vein.Issue> = []
+}
+
+const GIVEN: [str; 2] = ["now", "new_id"]
+
+pub const MAX_BODY: u64 = 1_048_576
+
+pub fn Route.id(r: Route) -> str { "${r.api}_${r.name}" }
+
+pub fn Route.failure(r: Route, code: str) -> Option<Failure> {
+    let all = r.failures.clone()
+    all.find({ f => f.code == code })
+}
+
+pub fn named_params(src: str) -> (str, Vec<str>) {
+    let b: [u8] = src
+    let out = std.bytes.Bytes.new()
+    let names: Vec<str> = []
+    let i: u64 = 0
+    let quote: u8 = 0
+    while i < b.len() {
+        let c = b[i]
+        if quote != 0 { if c == quote { quote = 0 } }
+        else if c == 39 || c == '"' { quote = c }
+        else if c == ':' && i + 1 < b.len() && b[i + 1] >= 'a' && b[i + 1] <= 'z' {
+            let from = i + 1
+            i += 1
+            while i < b.len() && ((b[i] >= 'a' && b[i] <= 'z') || (b[i] >= '0' && b[i] <= '9') || b[i] == '_') { i += 1 }
+            names.push(std.text.from_utf8_lossy(b[from..i]))
+            out.push_byte('?')
+            continue
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    (std.bytes.Bytes.into_str_lossy(move out), names)
+}
+
+priv fn read_failures(h: vein.Heap, v: vein.Val, mut out: Vec<Failure>, mut issues: Vec<vein.Issue>) {
+    for i in 0..v.len() {
+        let code = h.text_of(h.key_at(v, i))
+        let e = h.val_at(v, i)
+        let status = h.field(e, "status").num()
+        if status < 400.0 || status > 599.0 { issues.push(vein.Issue { level: .Error, at: "errors.$code", why: "`status` is from 400 to 599" }); continue }
+        if h.field_str(e, "message").is_empty() { issues.push(vein.Issue { level: .Error, at: "errors.$code", why: "needs a `message` that a person can read" }) }
+        out.push(Failure { code, status: status.to_u64().to_u16(), message: h.field_str(e, "message"), fix: h.field_str(e, "fix") })
+    }
+}
+
+pub fn read_api(h: vein.Heap, unit: vein.Val, file: str) -> Vec<Route> {
+    let out: Vec<Route> = []
+    let api = h.field_str(unit, "api")
+    let base = h.field_str(unit, "base")
+    let routes = h.field(unit, "routes")
+    for i in 0..routes.len() {
+        let name = h.text_of(h.key_at(routes, i))
+        let own = vein.Heap.new()
+        let code = vein.Code.new()
+        let u = h.copy_into(h.val_at(routes, i), mut own)
+        let (verb, method, tail) = method_of(own, u)
+        let r = Route { api: api.clone(), name: name.clone(), file: file.clone(), method, verb: verb.clone(), path: "$base$tail", unit: u, errors: h.field_str(unit, "error_form") }
+        if !["", "text", "coded"].any({ f => f == r.errors }) { r.issues.push(bad("error_form", "is `text` or `coded`, or not there")) }
+        if verb.is_empty() { r.issues.push(bad(name, "needs get, post, put, patch or delete with its path")) }
+        if own.field_str(u, "doc").is_empty() { r.issues.push(vein.Issue { level: .Warning, at: "doc", why: "say what it does" }) }
+        read_inputs(own, mut r)
+        read_failures(h, h.field(unit, "errors"), mut r.failures, mut r.issues)
+        read_failures(own, own.field(u, "errors"), mut r.failures, mut r.issues)
+        let guards = read_guards(h, h.field(unit, "guards"), own, mut r)
+        r.failures = r.failures.filter { f => guards.any({ g => g.1 == f.code }) || own.has(own.field(u, "errors"), f.code) || route_names(own, u, f.code) }
+        let names = read_rules(mut own, mut code, mut r)
+        for g in guards { r.must.push(g.1.clone()); let (text, params) = named_params(g.0); for p in params { if !names.contains(p) { r.issues.push(bad("guard", "it needs `:$p`, and that is no input of this route")) } }; r.sql.push((text, params)) }
+        read_work(own, names, mut r)
+        read_answers(own, mut r)
+        let touches = own.field(u, "touches")
+        for k in 0..touches.len() { r.touches.push(own.text_of(own.at(touches, k))) }
+        if own.has(u, "status") { r.status = own.field(u, "status").num().to_u64().to_u16() }
+        r.one = own.truthy(own.field(u, "one"))
+        r.heap = move own
+        r.code = move code
+        out.push(r)
+    }
+    out
+}
+
+priv fn read_guards(world: vein.Heap, all: vein.Val, own: vein.Heap, mut r: Route) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for name in texts(own, own.field(r.unit, "guard")) {
+        let g = world.field(all, name)
+        let code = world.field_str(g, "error")
+        if !world.has(g, "must") { r.issues.push(bad("guard", "`guards` has no `$name` with a `must`")); continue }
+        if !r.failures.any({ f => f.code == code }) { r.issues.push(bad("guard", "the error `$code` of `$name` is not in `errors`")) }
+        out.push((world.field_str(g, "must"), code))
+    }
+    out
+}
+
+priv fn texts(h: vein.Heap, v: vein.Val) -> Vec<str> { match v { .Null => [], .List { .. } => [h.text_of(h.at(v, i)) for i in 0..v.len()], _ => [h.text_of(v)] } }
+
+priv fn method_of(h: vein.Heap, u: vein.Val) -> (str, http.Method, str) {
+    for (key, verb, method) in [("get", "GET", http.Method.Get), ("post", "POST", http.Method.Post), ("put", "PUT", http.Method.Put), ("patch", "PATCH", http.Method.Patch), ("delete", "DELETE", http.Method.Delete)] {
+        if h.has(u, key) { return (verb.clone(), method, h.field_str(u, key)) }
+    }
+    ("", http.Method.Get, "")
+}
+
+priv fn read_inputs(own: vein.Heap, mut r: Route) {
+    let verb = r.verb.clone()
+    let ins = own.field(r.unit, "in")
+    for k in 0..ins.len() {
+        let x = own.val_at(ins, k)
+        let iname = own.text_of(own.key_at(ins, k))
+        let at = if r.path.contains("{$iname}") { "path" } else if own.has(x, "at") { own.field_str(x, "at") } else if verb == "GET" || verb == "DELETE" { "query" } else { "body" }
+        let ty = own.field_str(x, "type")
+        match ty { "str" | "int" | "num" | "bool" | "enum" | "any" => {}, _ => r.issues.push(bad("in.$iname", "`$ty` is no type: use str, int, num, bool, enum or any")) }
+        match at { "path" | "query" | "body" => {}, "header" | "raw" => if ty != "str" { r.issues.push(bad("in.$iname", "a header and a raw body are text, so the type is str")) }, _ => r.issues.push(bad("in.$iname", "`at` is path, query, body, header or raw")) }
+        if ty == "enum" && own.field(x, "options").len() == 0 { r.issues.push(bad("in.$iname", "an enum needs `options`")) }
+        r.inputs.push(Input { name: iname, at: at.clone(), ty, required: at == "path" || own.truthy(own.field(x, "required")), spec: x })
+    }
+    if r.inputs.any({ x => x.at == "raw" }) && r.inputs.any({ x => x.at == "body" }) { r.issues.push(bad("in", "a raw body is all of the body, so there are no other fields")) }
+    for part in r.path.split("{") {
+        if part.contains("}") {
+            let hole = part.split("}")[0].clone()
+            if !r.inputs.any({ x => x.name == hole }) { r.issues.push(bad("in.$hole", "the path has `{$hole}`, and `in` does not say what it is")) }
+        }
+    }
+}
+
+priv fn read_rules(mut own: vein.Heap, mut code: vein.Code, mut r: Route) -> Vec<str> {
+    let u = r.unit
+    let names: Vec<str> = [n.clone() for n in GIVEN]
+    for x in r.inputs { names.push(x.name.clone()) }
+    let checks = own.field(u, "check")
+    for k in 0..checks.len() {
+        let c = own.at(checks, k)
+        let ecode = own.field_str(c, "error")
+        if !r.failures.any({ f => f.code == ecode }) { r.issues.push(bad("check", "the error `$ecode` is not in `errors`")) }
+        let src = own.field_str(c, "if")
+        match (try code.read(mut own, src)) {
+            .Ok(e) => { unknown(code, e, names, "check", mut r.issues); r.rules.push(Rule { cond: e, code: ecode }) },
+            .Err(e) => r.issues.push(bad("check", "`$src`: ${e.why}")),
+        }
+    }
+    let set = own.field(u, "set")
+    for k in 0..set.len() {
+        let sname = own.text_of(own.key_at(set, k))
+        let src = own.text_of(own.val_at(set, k))
+        match (try code.read(mut own, src)) {
+            .Ok(e) => { unknown(code, e, names, "set.$sname", mut r.issues); r.set.push((sname.clone(), e)) },
+            .Err(e) => r.issues.push(bad("set.$sname", "`$src`: ${e.why}")),
+        }
+        names.push(sname)
+    }
+    names
+}
+
+priv fn read_work(own: vein.Heap, names: Vec<str>, mut r: Route) {
+    let (u, name) = (r.unit, r.name.clone())
+    let s = own.field(u, "sql")
+    let sources: Vec<(str, str)> = []
+    if s is .List { .. } {
+        for k in 0..s.len() {
+            let x = own.at(s, k)
+            if !(x is .Obj { .. }) { sources.push((own.text_of(x), "")); continue }
+            let code = own.field_str(x, "error")
+            if !r.failures.any({ f => f.code == code }) { r.issues.push(bad("sql", "the error `$code` is not in `errors`")) }
+            if !own.has(x, "must") || k + 1 == s.len() { r.issues.push(bad("sql", "a check has `must` and `error`, and a statement comes after it")) }
+            sources.push((own.field_str(x, "must"), code))
+        }
+    } else if s is .Str { .. } { sources.push((own.text_of(s), "")) }
+    let parts = own.field(u, "parts")
+    for k in 0..parts.len() {
+        let (text, params) = named_params(own.text_of(own.val_at(parts, k)))
+        for p in params { if !names.contains(p) { r.issues.push(bad("parts", "`:$p` is no input of this route")) } }
+        r.parts.push((own.text_of(own.key_at(parts, k)), text, params))
+    }
+    if parts.len() > 0 && !own.truthy(own.field(u, "one")) { r.issues.push(bad("parts", "only an answer with `one: true` has parts")) }
+    for (src, code) in sources {
+        r.must.push(code.clone())
+        let (text, params) = named_params(src)
+        for p in params { if !names.contains(p) { r.issues.push(bad("sql", "`:$p` is no input of this route")) } }
+        r.sql.push((text, params))
+    }
+    r.run = own.field_str(u, "run")
+    if own.field(u, "max_body") is .Num(n) { r.max_body = n.to_u64() }
+    if r.max_body > MAX_BODY { r.issues.push(bad("max_body", "the server takes $MAX_BODY bytes at most")) }
+    if (sources.is_empty()) == r.run.is_empty() { r.issues.push(bad(name, "needs `sql` or `run`, and not both")) }
+    if !r.run.is_empty() && !is_host_fun(r.run) { r.issues.push(bad("run", "the host has no function `${r.run}`")) }
+}
+
+priv fn read_answers(own: vein.Heap, mut r: Route) {
+    let (u, name) = (r.unit, r.name.clone())
+    r.none = own.field_str(u, "none")
+    r.unique = own.field_str(u, "unique")
+    r.foreign = own.field_str(u, "foreign")
+    for c in [r.none.clone(), r.unique.clone(), r.foreign.clone()] { if !c.is_empty() && !r.failures.any({ f => f.code == c }) { r.issues.push(bad(name, "the error `$c` is not in `errors`")) } }
+}
+
+priv fn route_names(h: vein.Heap, u: vein.Val, code: str) -> bool {
+    if h.has(u, "run") { return true }
+    if h.field_str(u, "none") == code || h.field_str(u, "unique") == code || h.field_str(u, "foreign") == code { return true }
+    let checks = h.field(u, "check")
+    for k in 0..checks.len() { if h.field_str(h.at(checks, k), "error") == code { return true } }
+    let sql = h.field(u, "sql")
+    if sql is .List { .. } { for k in 0..sql.len() { if h.field_str(h.at(sql, k), "error") == code { return true } } }
+    false
+}
+
+priv fn unknown(code: vein.Code, e: u32, names: Vec<str>, at: str, mut issues: Vec<vein.Issue>) {
+    for n in code.free_names(e) { if !names.contains(n) { issues.push(vein.Issue { level: .Error, at: at.clone(), why: "`$n` is no input of this route" }) } }
+}
+
+priv fn columns_of(h: vein.Heap, world: vein.Heap, tables: Vec<Table>, out: vein.Val) -> Vec<(str, str)> {
+    let shape = if out is .List { .. } { h.at(out, 0) } else { out }
+    let all: Vec<(str, str)> = []
+    if shape is .Obj { .. } { for k in 0..shape.len() { all.push((h.text_of(h.key_at(shape, k)), h.text_of(h.val_at(shape, k)))) } }
+    else if tables.find({ t => t.name == h.text_of(shape) }) is .Some(t) {
+        let columns = world.field(t.unit, "columns")
+        for k in 0..columns.len() { all.push((world.text_of(world.key_at(columns, k)), world.field_str(world.val_at(columns, k), "type"))) }
+    }
+    all
+}
+
+priv fn casts_of(columns: Vec<(str, str)>) -> Vec<(str, str)> { let all = columns.clone(); all.filter { c => c.1 == "bool" || c.1 == "json" } }
+
+pub fn cast_routes(world: vein.Heap, tables: Vec<Table>, mut routes: Vec<Route>) {
+    for i in 0..routes.len() {
+        let h = routes[i].heap.clone()
+        let out = h.field(routes[i].unit, "out")
+        if h.has(out, "..") {
+            let whole: Vec<vein.Val> = []
+            for (name, ty) in columns_of(h, world, tables, h.field(out, "..")) { if !h.has(out, name) { whole.push(h.str(name)); whole.push(h.str(ty)) } }
+            for k in 0..out.len() { if h.text_of(h.key_at(out, k)) != ".." { whole.push(h.key_at(out, k)); whole.push(h.val_at(out, k)) } }
+            out = h.obj(whole)
+            let k = h.str("out")
+            routes[i].unit = h.with(routes[i].unit, k, out)
+        }
+        routes[i].casts = casts_of(columns_of(h, world, tables, out))
+        for p in 0..routes[i].parts.len() { let shape = h.field(out, routes[i].parts[p].0); routes[i].part_casts.push(casts_of(columns_of(h, world, tables, shape))) }
+        routes[i].heap = h
+    }
+}
+
+pub fn check_sql(mut routes: Vec<Route>) needs { Data } {
+    for i in 0..routes.len() {
+        let all = [x.0.clone() for x in routes[i].sql]
+        for p in routes[i].parts { all.push(p.1.clone()) }
+        for text in all {
+            if (try Data.check(text)).err() is .Some(e) { routes[i].issues.push(vein.Issue { level: .Error, at: "sql", why: "SQLite refuses it: ${e.why()}" }) }
+        }
+    }
+}
+
+pub fn Route.holes(r: Route) -> Vec<str> { [part.split("}")[0].clone() for part in r.path.split("{") if part.contains("}")] }
+
+pub enum Stop { Bad { issues: Vec<hyper.Issue> }, Refused { code: str }, Broken { why: str } }
+
+priv fn percent(s: [u8], plus: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '%' && i + 2 < s.len() && nibble(s[i + 1]) is .Some(a) && nibble(s[i + 2]) is .Some(b) { out.push_byte(a * 16 + b); i += 3; continue }
+        out.push_byte(if plus && s[i] == '+' { ' ' } else { s[i] })
+        i += 1
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+priv fn nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') } else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) } else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) } else { .None }
+}
+
+priv fn wrong(x: Input, code: str, why: str) -> hyper.Issue { hyper.Issue { path: "${x.at}.${x.name}", code: code.clone(), message: why.clone() } }
+
+priv fn take(mut h: vein.Heap, x: Input, given: Option<vein.Val>, mut issues: Vec<hyper.Issue>) -> vein.Val {
+    let .Some(v) = given else {
+        if x.required { issues.push(wrong(x, "missing", "`${x.name}` is required.")) }
+        return h.field(x.spec, "default")
+    }
+    if v is .Null { if x.required { issues.push(wrong(x, "missing", "`${x.name}` is required.")) }; return h.field(x.spec, "default") }
+    let typed = v
+    if x.at != "body" && (x.ty == "int" || x.ty == "num" || x.ty == "bool") { let raw = h.raw(v).to_vec(); typed = h.parse(raw) ?? v }
+    let fits = match x.ty {
+        "str" | "enum" => typed is .Str { .. },
+        "int" => typed is .Num(n) && std.f64.floor(n) == n,
+        "num" => typed is .Num(_),
+        "bool" => typed is .Bool(_),
+        _ => true,
+    }
+    if !fits { issues.push(wrong(x, "wrong_type", "`${x.name}` has to be ${x.ty}.")); return typed }
+    let size = match typed { .Num(n) => n, .Str { .. } => std.text.char_count(h.text_of(typed)).to_f64(), _ => typed.len().to_f64() }
+    let unit = if typed is .Num(_) { "" } else { " long" }
+    let (min, max) = (h.field(x.spec, "min"), h.field(x.spec, "max"))
+    if min is .Num(n) && size < n { issues.push(wrong(x, "too_small", "`${x.name}` has to be at least $n$unit.")) }
+    if max is .Num(n) && size > n { issues.push(wrong(x, "too_large", "`${x.name}` can be at most $n$unit.")) }
+    let options = h.field(x.spec, "options")
+    if options.len() > 0 {
+        let ok = false
+        for k in 0..options.len() { if h.eq(h.at(options, k), typed) { ok = true } }
+        if !ok { issues.push(wrong(x, "not_an_option", "`${x.name}` has to be one of ${h.json_str(options)}.")) }
+    }
+    typed
+}
+
+pub fn Route.inputs_of(r: Route, c: hyper.Ctx, mut h: vein.Heap) -> Vec<(str, vein.Val)> fails { Stop } {
+    let issues: Vec<hyper.Issue> = []
+    let body = vein.Val.Null
+    if r.inputs.any({ x => x.at == "body" }) {
+        let bytes = c.req.body_bytes()
+        if bytes.len() > 0 {
+            match (try h.parse(bytes)) {
+                .Ok(v) if v is .Obj { .. } => { body = v },
+                _ => fail Stop.Bad { issues: [hyper.Issue { path: "body", code: "malformed", message: "The body has to be a JSON object." }] },
+            }
+        }
+        for i in 0..body.len() {
+            let key = h.text_of(h.key_at(body, i))
+            if !r.inputs.any({ x => x.at == "body" && x.name == key }) { issues.push(hyper.Issue { path: "body.$key", code: "unknown", message: "There is no input `$key`." }) }
+        }
+    }
+    let query: Vec<(str, str)> = []
+    let raw = std.text.from_utf8_lossy(c.req.query())
+    for pair in raw.split("&") {
+        if pair.is_empty() { continue }
+        let b: [u8] = pair
+        let eq = b.find_index({ x => x == '=' }) ?? b.len()
+        query.push((percent(b[0..eq], true), if eq < b.len() { percent(b[eq + 1..], true) } else { "" }))
+    }
+    let out: Vec<(str, vein.Val)> = []
+    let hole: u64 = 0
+    let holes = r.holes()
+    for x in r.inputs {
+        let given: Option<vein.Val> = match x.at {
+            "path" => {
+                hole = holes.find_index({ n => n == x.name }) ?? 0
+                match c.req.param(hole) { .Some(s) => { let raw: [u8] = s; let t = percent(raw, false); .Some(h.str(t)) }, .None => .None }
+            },
+            "header" => match c.header(x.name.replace("_", "-")) { .Some(s) => .Some(h.str(s)), .None => .None },
+            "raw" => match (try std.text.from_utf8(c.req.body_bytes().to_vec())) { .Ok(s) => .Some(h.str(s)), .Err(_) => { issues.push(wrong(x, "malformed", "The body has to be UTF-8.")); .None } },
+            "query" => match query.find({ q => q.0 == x.name }) { .Some(q) => .Some(h.str(q.1)), .None => .None },
+            _ => if h.has(body, x.name) { .Some(h.field(body, x.name)) } else { .None },
+        }
+        out.push((x.name.clone(), take(mut h, x, given, mut issues)))
+    }
+    if !issues.is_empty() { fail Stop.Bad { issues } }
+    out
+}
+
+priv fn Route.checks(_r: Route, steps: Vec<Step>) needs { Data } fails { Stop } {
+    for s in steps {
+        if s.must.is_empty() { continue }
+        let rows = Data.read(s.sql, s.params) catch { e => fail Stop.Broken { why: e.why() } }
+        if rows.items.is_empty() { fail Stop.Refused { code: s.must.clone() } }
+    }
+}
+
+pub fn Route.guarded(r: Route, h: vein.Heap, args: Vec<(str, vein.Val)>) needs { Data } fails { Stop } { r.checks(r.steps(h, args))? }
+
+pub fn Route.steps(r: Route, h: vein.Heap, args: Vec<(str, vein.Val)>) -> Vec<Step> {
+    let steps: Vec<Step> = []
+    for k in 0..r.sql.len() { let (text, names) = r.sql[k]; steps.push(Step { sql: text.clone(), params: bind(h, args, names), must: r.must[k].clone() }) }
+    steps
+}
+
+priv fn bind(h: vein.Heap, args: Vec<(str, vein.Val)>, names: Vec<str>) -> Vec<bsqlite.OwnedVal> { [match args.find({ a => a.0 == n }) { .Some(a) => to_sql(h, a.1), .None => bsqlite.OwnedVal.Null } for n in names] }
+
+pub fn Route.statements(r: Route, mut h: vein.Heap, args: Vec<(str, vein.Val)>) -> vein.Val needs { Data } fails { Stop } {
+    let steps = r.steps(h, args)
+    let done = if r.verb == "GET" { r.checks(steps)?; let last = steps[steps.len() - 1]; try Data.read(last.sql, last.params) } else { try Data.write(steps) }
+    let rows = match done {
+        .Ok(v) => v,
+        .Err(e) => match e {
+            .Unique if !r.unique.is_empty() => fail Stop.Refused { code: r.unique.clone() },
+            .Foreign if !r.foreign.is_empty() => fail Stop.Refused { code: r.foreign.clone() },
+            .Unique => fail Stop.Broken { why: "a unique column has this value already" },
+            .Foreign => fail Stop.Broken { why: "a row that this one needs is missing" },
+            .Must { code } => fail Stop.Refused { code: code.clone() },
+            .Other { why } => fail Stop.Broken { why: why.clone() },
+        },
+    }
+    let last = from_rows(mut h, rows, r.casts)
+    if !r.one { return last }
+    if last.len() > 0 {
+        let row = h.at(last, 0)
+        for i in 0..r.parts.len() {
+            let (name, text, names) = r.parts[i]
+            let rows = Data.read(text, bind(h, args, names)) catch { e => fail Stop.Broken { why: e.why() } }
+            let (k, v) = (h.str(name), from_rows(mut h, rows, r.part_casts[i]))
+            row = h.with(row, k, v)
+        }
+        return row
+    }
+    if !r.none.is_empty() { fail Stop.Refused { code: r.none.clone() } }
+    vein.Val.Null
+}
+
+priv fn type_of(ty: str) -> hyper.Type {
+    match ty { "str" | "enum" | "text" | "time" => .Text, "int" => .Int { bits: 64, signed: true }, "num" | "real" => .Float { bits: 64 }, "bool" => .Bool, _ => .Any }
+}
+
+priv fn rules_of(h: vein.Heap, x: Input) -> hyper.Rules {
+    let out = hyper.Rules {}
+    let (min, max) = (h.field(x.spec, "min"), h.field(x.spec, "max"))
+    if x.ty == "str" {
+        if min is .Num(n) { out.min_len = .Some(n.to_u64()) }
+        if max is .Num(n) { out.max_len = .Some(n.to_u64()) }
+    } else {
+        if min is .Num(n) { out.min = .Some(n.to_i64()) }
+        if max is .Num(n) { out.max = .Some(n.to_i64()) }
+    }
+    if x.ty == "enum" {
+        let all: Vec<str> = []
+        let options = h.field(x.spec, "options")
+        for i in 0..options.len() { all.push(h.text_of(h.at(options, i))) }
+        out.pattern = "^(${std.text.join(all, "|")})$$"
+    }
+    out
+}
+
+priv fn answer_type(h: vein.Heap, world: vein.Heap, out: vein.Val, name: str, tables: Vec<Table>, mut defs: hyper.Defs) -> hyper.Type {
+    match out {
+        .List { .. } => .List { item: std.Box.new(answer_type(h, world, h.at(out, 0), name, tables, mut defs)) },
+        .Str { .. } => {
+            let t = h.text_of(out)
+            let .Some(table) = tables.find({ x => x.name == t }) else { return type_of(t) }
+            if defs.find(t) is .None {
+                let fields: Vec<hyper.Field> = []
+                let columns = world.field(table.unit, "columns")
+                for i in 0..columns.len() {
+                    let c = world.val_at(columns, i)
+                    let ty = type_of(world.field_str(c, "type"))
+                    let needed = world.truthy(world.field(c, "not_null")) || world.truthy(world.field(c, "pk"))
+                    fields.push(hyper.Field { name: world.text_of(world.key_at(columns, i)), ty: if needed { ty } else { .Maybe { inner: std.Box.new(ty) } }, required: needed, doc: world.field_str(c, "doc") })
+                }
+                defs.items.push(hyper.Def { name: t.clone(), path: "tables.$t", doc: world.field_str(table.unit, "doc"), shape: .Object { fields, closed: false } })
+            }
+            .Ref { name: t }
+        },
+        .Obj { .. } => {
+            let fields: Vec<hyper.Field> = []
+            for i in 0..out.len() {
+                let key = h.text_of(h.key_at(out, i))
+                fields.push(hyper.Field { name: key.clone(), ty: answer_type(h, world, h.val_at(out, i), "${name}_$key", tables, mut defs), required: false })
+            }
+            defs.items.push(hyper.Def { name: name.clone(), path: "api.$name", shape: .Object { fields, closed: false } })
+            .Ref { name: name.clone() }
+        },
+        _ => .Any,
+    }
+}
+
+pub fn Route.endpoint(r: Route, world: vein.Heap, id: u32, tables: Vec<Table>, mut defs: hyper.Defs) -> hyper.Endpoint {
+    let h = r.heap.clone()
+    let e = hyper.Endpoint { route: id, api: r.api.clone(), name: r.name.clone(), method: r.method, path: r.path.clone(), status: r.status, tags: [r.api.clone()], summary: h.field_str(r.unit, "doc") }
+    let fields: Vec<hyper.Field> = []
+    for x in r.inputs {
+        let default = h.field(x.spec, "default")
+        let default_json = if default is .Null { "" } else { h.json_str(default) }
+        if x.at == "body" { fields.push(hyper.Field { name: x.name.clone(), ty: type_of(x.ty), required: x.required, doc: h.field_str(x.spec, "doc"), rules: rules_of(h, x), default_json }) }
+        else if x.at == "raw" { e.body = hyper.Payload { media: "application/json", ty: .Any } }
+        else { e.params.push(hyper.Param { name: x.name.clone(), wire: if x.at == "header" { x.name.replace("_", "-") } else { x.name.clone() }, at: match x.at { "path" => .Path, "header" => .Header, _ => .Query }, ty: type_of(x.ty), required: x.required, doc: h.field_str(x.spec, "doc"), rules: rules_of(h, x), default_json }) }
+    }
+    if !fields.is_empty() {
+        let name = "${r.id()}_input"
+        defs.items.push(hyper.Def { name: name.clone(), path: "api.$name", shape: .Object { fields, closed: true } })
+        e.body = hyper.Payload { media: "application/json", ty: .Ref { name } }
+    }
+    let out = h.field(r.unit, "out")
+    e.reply = hyper.Payload { media: "application/json", ty: if out is .Null { .Any } else { answer_type(h, world, out, "${r.id()}_output", tables, mut defs) } }
+    for f in r.failures { e.failures.push(hyper.FailureSpec { status: f.status, code: f.code.clone(), message: f.message.clone(), fix: f.fix.clone() }) }
+    e
+}

@@ -1,0 +1,214 @@
+page: storybook
+doc: A wall of collections, and every component of the open one in every state on a canvas. The tree is what the engine drew, not what a file says.
+live: [comments]
+state:
+  sel: null
+  collection: "= $route.query.collection ?? ''"
+  tab: Props
+  find: "= $route.query.find ?? ''"
+  over: {}
+  log: []
+  cites: []
+  hit: null
+  comments: {}
+  sent: {}
+  source: {}
+  saved: {}
+derive:
+  all: "filter($units, u => u.component)"
+  unit_of: "group(all, u => u.component)"
+  sets: "sort(filter($units, u => u.collection), c => c.title)"
+  covers: "map(filter(sets, c => unit_of[c.cover.component]), c => {id: c.collection, state: c.cover.state, unit: unit_of[c.cover.component][0], wide: num(replace(unit_of[c.cover.component][0].width ?? '', 'px', ''))})"
+  cover_of: "group(map(covers, p => {id: p.id, name: p.unit.component, props: find(p.unit.states, s => s.name == p.state).props, style: 'zoom:' + (p.wide ? max(0.36, min(0.8, 290 / p.wide)) : 0.9) + ';width:' + (p.unit.width ?? 'max-content') + (p.unit.height ? ';height:' + p.unit.height : '')}), p => p.id)"
+  placed: "group(flat(map(sets, c => c.components)), n => n)"
+  loose: "map(filter(all, u => !placed[u.component]), u => u.component)"
+  tiles: "len(loose) ? sets + [{collection: 'other', title: 'In no collection yet', icon: 'question', doc: 'Name them in a file of units/collections.', components: loose, issues: []}] : sets"
+  open: "collection ? find(tiles, c => c.collection == collection) : null"
+  pool: "open ? flat(map(open.components, n => unit_of[n] ?? [])) : find ? all : []"
+  fits: "find ? sort(filter(pool, u => contains(u.component, lower(find))), u => u.component == lower(find) ? 0 : starts(u.component, lower(find)) ? 1 : 2) : pool"
+  wall: "!open && (!find || len(fits) >= 50)"
+  hung: "!wall ? [] : find ? filter(tiles, c => some(c.components, n => contains(n, lower(find)))) : tiles"
+  shown: "wall ? [] : fits"
+  in_group: "group(shown, u => u.group ?? 'Other')"
+  cols: "uniq(map(shown, u => u.group ?? 'Other'))"
+  plan: "flat(map(cols, g => flat(map(in_group[g], u => map(u.states, s => {unit: u.component, state: s.name})))))"
+  tops: "filter($tree, t => t.depth == 0)"
+  specs: "map(range(len(tops)), i => merge(tops[i], {state: plan[i].state, unit: plan[i].unit}))"
+  spec_of: "group(specs, s => s.unit)"
+  below: "group(filter($tree, t => t.depth > 0), t => t.root)"
+  cur: "sel ? find(all, u => u.component == sel.name) : null"
+  row: "find($tree, t => t.id == sel.id)"
+  key: "sel.unit + '/' + sel.state"
+  own: "sel.name == sel.unit"
+  notes: "filter(comments.data ?? [], c => c.file == cur.file)"
+  bad: "sum(all + sets, u => len(filter(u.issues, i => i.level == 'error')))"
+on:
+  load: |
+    call studio_comments -> comments
+    when find != '': reveal null
+  route: |
+    when ($route.query.collection ?? '') != collection: set sel = null
+    set find = $route.query.find ?? ''
+    set collection = $route.query.collection ?? ''
+    when find != '': reveal null
+  live: "when event.topic == 'comments' || event.topic == 'all': call studio_comments -> comments"
+  visit(id): go '/storybook?collection=' + id
+  wall: go '/storybook'
+  find: |
+    set find = event.value
+    query {find: find}
+    reveal null
+  key: "when sel && event.code == 'NumpadDecimal': fit sel.id"
+  tab: |
+    set tab = event.value
+    when tab == 'Source' && cur: call studio_source {file: cur.file} -> source
+  pick(unit, state): |
+    set hit = find($tree, t => t.id == event.inst) ?? find(specs, s => s.unit == unit && s.state == state)
+    set sel = {id: hit.id, name: hit.name, unit: unit, state: state}
+    mark hit.id
+    when tab == 'Source': call studio_source {file: cur.file} -> source
+  row(t, spec): |
+    set sel = {id: t.id, name: t.name, unit: spec.unit, state: spec.state}
+    mark t.id
+    reveal t.id
+    when tab == 'Source': call studio_source {file: cur.file} -> source
+  unit(name): |
+    set hit = find(specs, s => s.unit == name)
+    set sel = {id: hit.id, name: name, unit: name, state: hit.state}
+    mark hit.id
+    reveal hit.id
+    when tab == 'Source': call studio_source {file: cur.file} -> source
+  heard(unit, state): |
+    set log = slice([{who: unit + ' · ' + state, name: event.name, value: event.value}] + log, 0, 30)
+    when every(keys(event.value), k => find(all, u => u.component == unit).props[k]): set over = put(over, unit + '/' + state, merge(over[unit + '/' + state], event.value))
+  change: "when own: set over = put(over, key, put(over[key], event.name, event.value))"
+  reset: "set over = put(over, key, {})"
+  cite: |
+    set cites = cites + [{title: sel.name + (sel.name == sel.unit ? ' · ' + sel.state : ' in ' + sel.unit), text: 'component `' + sel.name + '` in ' + cur.file + '\n    where:    /storybook, ' + sel.unit + ' / ' + sel.state + (sel.name == sel.unit ? '' : ' / ' + sel.name) + '\n    props:    ' + json(row.props) + '\n    selector: [data-i~="' + sel.id + '"].s-' + sel.name}]
+    copy join(map(range(len(cites)), i => '[' + (i + 1) + '] ' + cites[i].text), '\n\n')
+  recopy: "copy join(map(range(len(cites)), i => '[' + (i + 1) + '] ' + cites[i].text), '\n\n')"
+  forget: set cites = []
+  comment: "call studio_comment {file: cur.file, at: event.at, text: event.text} -> sent"
+  close: "call studio_close {id: event.id, file: cur.file} -> sent"
+  sent_done: call studio_comments -> comments
+  save: "call studio_save {file: event.file, text: event.text} -> saved"
+  saved_done: "when saved.ok: call studio_source {file: cur.file} -> source"
+template: |
+  <div class="page">
+    <AppBar page="storybook" title="{wall ? plural(len(sets), 'collection') + ', ' + plural(len(all), 'component') : (open ? open.title + ': ' : '') + plural(len(shown), 'component') + ', ' + plural(len(tops), 'state')}{bad ? ', ' + plural(bad, 'error') : ''}">
+      <CiteBar items={cites} @copy="recopy" @clear="forget"/>
+    </AppBar>
+    <div class="body {wall ? 'is-wall' : ''}">
+      <aside class="left">
+        <input class="find" type="search" placeholder={open ? 'Find in ' + open.title : 'Find a component'} value={find} @input="find"/>
+        <div class="tree">
+          <TreeRow :if="!wall" label="All collections" icon="arrow-left" @pick="wall"/>
+          <TreeRow :for="c in hung" :key="c.collection" label={c.title ?? c.collection} icon={c.icon ?? 'warning'} note={str(len(c.components))} tone={len(c.issues) ? 'error' : 'plain'} @pick="visit(c.collection)"/>
+          <div :for="g in cols" :key="g" class="branch">
+            <TreeRow label={g} tone="head"/>
+            <div :for="u in in_group[g]" :key="u.component" class="branch">
+              <TreeRow label={u.component} icon="diamonds-four" selected={sel.name == u.component && sel.unit != u.component}
+                tone={some(u.issues, i => i.level == 'error') ? 'error' : len(u.issues) ? 'warn' : 'plain'}
+                note={len(u.issues) ? plural(len(u.issues), 'issue') : str(len(u.states))} @pick="unit(u.component)"/>
+              <div :for="s in spec_of[u.component]" :key="s.id" class="branch">
+                <TreeRow label={s.state} icon="rectangle" depth={1} selected={sel.id == s.id} @pick="row(s, s)"/>
+                <TreeRow :for="t in below[s.id]" :key="t.id" label={t.name} icon="diamond" note={t.shown ? '' : 'draws nothing'} depth={1 + t.depth} selected={sel.id == t.id} @pick="row(t, s)"/>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <section :if="wall" class="wall">
+        <p :if="collection" class="hint">There is no collection "{collection}".</p>
+        <p :if="find" class="hint">{plural(len(fits), 'component')} fit "{find}". Type more to see them, or open one of these.</p>
+        <CollectionTile :for="c in hung" :key="c.collection" title={c.title ?? c.collection} doc={c.doc} icon={c.icon ?? 'warning'} note="{plural(len(c.components), 'component')}, {plural(sum(c.components, n => len(unit_of[n][0].states)), 'state')}" href="/storybook?collection={c.collection}" bad={len(c.issues) ? c.issues[0].at + ': ' + c.issues[0].why : ''}>
+          <div :if="cover_of[c.collection]" class="pic" style={cover_of[c.collection][0].style}><component :is="cover_of[c.collection][0].name" :props="cover_of[c.collection][0].props"/></div>
+        </CollectionTile>
+      </section>
+      <section :else class="canvas" :canvas>
+        <div class="board">
+          <div :for="g in cols" :key="g" class="col">
+            <h2 data-fit>{g}</h2>
+            <article :for="u in in_group[g]" :key="u.component">
+              <h3>{u.component}</h3>
+              <div class="states">
+                <figure data-fit :for="s in u.states" :key="s.name" class="{sel.unit == u.component && sel.state == s.name ? 'on' : ''}" @pick="pick(u.component, s.name)">
+                  <figcaption title={s.note}>{s.name}<i :if="s.note" class="ph ph-info"/></figcaption>
+                  <div class="stage" data-frame style="width:{u.width ?? 'max-content'};{u.height ? 'height:' + u.height + ';' : ''}{u.overlay ? 'transform:translateZ(0);overflow:hidden;' : ''}"><component :is="u.component" :props="merge(s.props, over[u.component + '/' + s.name])" @any="heard(u.component, s.name)"/></div>
+                </figure>
+              </div>
+            </article>
+          </div>
+        </div>
+        <p :if="!len(shown)" class="keys">Nothing here has "{find}" in its name.</p>
+        <p :else class="keys">wheel: pan · ctrl + wheel: zoom · drag the background · numpad . : fit the selection, or 1:1 · E: hilite</p>
+      </section>
+      <aside :if="!wall" class="right">
+        <div :if="!cur" class="empty"><h4>Nothing is selected</h4><p>Click a component on the canvas or in the tree.</p>
+          <h4 :if="len(log)">Events</h4>
+          <p :for="e, i in log" :key="i" class="event"><b>{e.name}</b> {e.who} <code>{json(e.value)}</code></p>
+        </div>
+        <div :else class="inspect">
+          <div class="who"><h4>{cur.component}</h4><button type="button" class="cite" @click="cite"><i class="ph ph-quotes"/>Cite</button></div>
+          <p class="doc">{cur.doc}</p>
+          <p class="where">{sel.unit} / {sel.state}{sel.name == sel.unit ? '' : ' / ' + sel.name}</p>
+          <p :if="cur.source" class="where">from {cur.source}</p>
+          <TabBar tabs={['Props', 'Source', 'Events', 'Comments']} value={tab} @pick="tab"/>
+          <div :if="tab == 'Props'" class="part">
+            <p :if="!own" class="where">{sel.unit} gives it these. Select {sel.unit} to change them.</p>
+            <PropField :for="n in keys(cur.props)" :key="n" name={n} type={cur.props[n].type} options={cur.props[n].options} doc={cur.props[n].doc} required={cur.props[n].required} value={row.props[n]} locked={!own} @change="change"/>
+            <p :if="len(cur.props) == 0" class="where">It has no props.</p>
+            <button :if="own && len(over[key])" type="button" class="quiet" @click="reset">Back to the state "{sel.state}"</button>
+            <h5>Contract</h5>
+            <IssueList items={cur.issues}/>
+            <h5 :if="len(cur.emits)">Emits</h5>
+            <p :for="n in keys(cur.emits)" :key="n" class="event"><b>{n}</b> {cur.emits[n]}</p>
+          </div>
+          <div :else :if="tab == 'Source'" class="part"><SourceEditor :if="source.data.text" file={cur.file} text={source.data.text} error={saved.ok == false ? saved.data.detail : ''} @save="save"/></div>
+          <div :else :if="tab == 'Events'" class="part">
+            <p :for="e, i in log" :key="i" class="event"><b>{e.name}</b> {e.who} <code>{json(e.value)}</code></p>
+            <p :if="len(log) == 0" class="where">Use a component on the canvas. What it emits shows up here.</p>
+          </div>
+          <div :else class="part"><CommentBox items={notes} at={sel.name == sel.unit ? 'states.' + sel.state : sel.unit} @add="comment" @close="close"/></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+css: |
+  .page { height: 100%; display: flex; flex-direction: column; }
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr) 344px; }
+  .body.is-wall { grid-template-columns: 264px minmax(0, 1fr); }
+  .wall { overflow: auto; padding: 20px 24px 40px; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); grid-auto-rows: max-content; gap: 16px; align-content: start; }
+  .hint { grid-column: 1 / -1; margin: 0; font-size: 13px; color: var(--muted); }
+  .pic { flex: 0 0 auto; margin: auto; transform: translateZ(0); }
+  .left, .right { background: var(--panel); min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+  .left { border-right: 1px solid var(--border); }
+  .right { border-left: 1px solid var(--border); overflow: auto; padding: 14px; }
+  .find { width: 100%; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); font-size: 12.5px; flex: 0 0 auto; }
+  .tree { overflow: auto; min-height: 0; flex: 1; margin: 0 -4px; }
+  .canvas { background-color: #0b0b0d; background-image: radial-gradient(#242428 1px, transparent 1px); background-size: 22px 22px; cursor: grab; }
+  .canvas:active { cursor: grabbing; }
+  .board { display: flex; gap: 72px; padding: 44px 48px; width: max-content; align-items: flex-start; }
+  .col { display: flex; flex-direction: column; gap: 34px; }
+  h2 { margin: 0; font-size: 22px; font-weight: 700; width: max-content; }
+  h3 { margin: 0 0 10px; font: 600 12px var(--mono); color: var(--accent-soft); }
+  article { content-visibility: auto; contain-intrinsic-size: auto 1180px auto 360px; }
+  .states { display: flex; flex-wrap: wrap; gap: 14px; max-width: 1180px; align-items: flex-start; }
+  figure { margin: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); cursor: default; }
+  figure:hover { border-color: var(--line-2); }
+  figure.on { border-color: var(--accent); }
+  figcaption { padding: 6px 12px; font-size: 11px; color: var(--gray-dim); border-bottom: 1px solid var(--line); display: flex; gap: 5px; align-items: center; }
+  .stage { padding: 16px; box-sizing: content-box; }
+  .keys { top: auto; bottom: 0; left: 12px; margin: 10px 0; padding: 4px 9px; border-radius: 6px; background: var(--panel); font-size: 11px; color: var(--gray-dim); pointer-events: none; }
+  .inspect, .empty, .part { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .who { display: flex; align-items: center; justify-content: space-between; }
+  h4 { margin: 0; font-size: 15px; }
+  h5 { margin: 8px 0 -4px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--gray-dim); }
+  .doc, .where, .event, .empty p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .where { font: 11.5px/1.5 var(--mono); color: var(--gray-dim); word-break: break-word; margin-top: -6px; }
+  .event { word-break: break-word; }
+  .event b { color: var(--pastel-teal); font-family: var(--mono); }
+  code { font: 11px var(--mono); color: var(--gray-dim); }
+  .cite { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 7px; padding: 6px 12px; background: var(--accent); color: #0b0b14; font-weight: 700; font-size: 12.5px; cursor: pointer; }
+  .quiet { border: 1px solid var(--border); background: transparent; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; align-self: flex-start; }
+  @media (max-width: 1000px) { .body { grid-template-columns: 200px minmax(0, 1fr) 280px; } }

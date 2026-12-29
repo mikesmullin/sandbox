@@ -1,0 +1,39 @@
+component: tree-row
+group: Tool
+doc: One line of a tree. The tree decides what is open, and the row only says what was clicked.
+width: 240px
+props:
+  label: {type: str, required: true}
+  icon: {type: icon}
+  depth: {type: num, default: 0}
+  note: {type: str, doc: Small text at the end.}
+  tone: {type: enum, options: [plain, head, warn, error], default: plain}
+  selected: {type: bool}
+emits:
+  pick: The row was clicked.
+on:
+  pick: emit pick {label}
+template: |
+  <button type="button" class="row t-{tone} {selected ? 'on' : ''}" style="padding-left:{8 + depth * 14}px" title={label} @click="pick">
+    <i :if="icon" class="ph ph-{icon}"/>
+    <span class="label">{label}</span>
+    <span :if="note" class="note">{note}</span>
+  </button>
+css: |
+  .row { display: flex; align-items: center; gap: 6px; width: 100%; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 12.5px; text-align: left; cursor: pointer; flex: 0 0 auto; }
+  .row:hover { background: var(--panel-2); }
+  .row.on { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+  .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .row .ph { color: var(--gray-dim); font-size: 13px; }
+  .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .note { margin-left: auto; color: var(--gray-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .t-head { color: var(--gray-dim); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; margin-top: 8px; }
+  .t-warn .note { color: var(--pastel-amber); }
+  .t-error .note, .t-error .label { color: var(--pastel-red); }
+states:
+  - {name: Plain, props: {label: state-dot, icon: diamonds-four, note: "4"}}
+  - {name: Selected, props: {label: state-dot, icon: diamonds-four, selected: true}}
+  - {name: Nested, props: {label: On, icon: rectangle, depth: 2}}
+  - {name: Head, props: {label: Controls, tone: head}}
+  - {name: Warning, props: {label: runs, icon: table, tone: warn, note: 1 gap}}
+  - {name: Error, props: {label: stat-card, icon: diamonds-four, tone: error, note: 3 errors}}

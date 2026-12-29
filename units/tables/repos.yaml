@@ -1,0 +1,12 @@
+table: repos
+group: Sandboxes
+doc: One git repository that a sandbox got at its start.
+key: [sandbox_id, position]
+columns:
+  sandbox_id: {type: text, not_null: true, ref: sandboxes.id, on_delete: cascade, doc: The sandbox.}
+  position: {type: int, not_null: true, doc: Its place in the order of the request.}
+  url: {type: text, not_null: true, doc: Where it comes from.}
+  git_ref: {type: text, doc: The branch or tag. Without one it is the default branch.}
+  cloned: {type: bool, not_null: true, doc: Whether git finished.}
+  path: {type: text, doc: Where it is in the sandbox.}
+  error: {type: text, doc: What git said when it failed.}

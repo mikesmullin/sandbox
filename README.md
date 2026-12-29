@@ -1,8 +1,18 @@
 # sbox-b — the sandbox backend
 
-The headless half of **sbox**: it owns the sandbox lifecycle, the AJCS
-orchestration API, and the two agent planes. It serves no HTML — the wall UI
-is [`sbox-a`](../sbox-a), which proxies `/api/*` here.
+It owns the sandbox lifecycle, the AJCS orchestration API, and the two agent
+planes. It is a Blood web app on the **vein**
+engine: every route, table, page and component is one YAML file in `units/`,
+and Blood does the work that a statement cannot. It has its own pages, and
+[`sbox-a`](../sbox-a) can still proxy `/api/*` here.
+
+| page | what is there |
+|---|---|
+| `/` | every sandbox with a small live picture; an open one takes the mouse and the keyboard |
+| `/journal` | every MCP tool call, live |
+| `/storybook` | the components, each in every state |
+| `/db` | the tables, their rows, and SQL that only reads |
+| `/api` | the routes, and a form to try each one (`/openapi.json` has the same) |
 
 **📖 User guide:** <https://mikesmullin.github.io/sandbox/> — a self-contained tour of the whole sandbox project.
 
@@ -30,20 +40,34 @@ the host MCP tools act on when a client names none.
 | **Audio** | PipeWire (null sink `cua_desktop` + virtual mic) | — |
 | **Agent daemon** | cua-spacesd :3211 MCP/gRPC + :3212/udp QUIC | — |
 | **Guest exec** | execd :3213 (one `bash` tool, pi semantics) | — |
-| **Human viewer** | cua-spacesd `/viewer` (H.264+Opus over WS) | sbox-a tiles iframe it |
+| **Human viewer** | cua-spacesd `/viewer` (H.264+Opus over WS) | *Video viewer* on the page of a sandbox; sbox-a tiles iframe it |
 
 ## Run it
 
 ```bash
 ./desktop/build-spacesd.sh                        # 1. the guest daemon (once)
 podman build -t sbox-desktop:latest -f desktop/Containerfile desktop/
-blood build sbox.main -o .build/sbox-b && ./.build/sbox-b   # 2. the backend  :3000
-cd ../sbox-a && ./dev.sh                          # 3. the wall     :3010
+./scripts/dev.sh                                  # 2. build, run, and build again on a change  :3000
 ```
 
-Then open <http://127.0.0.1:3010/> and click **+ new box**.
+Then open <http://127.0.0.1:3000/> and click **New sandbox**.
 
-`HOST` and `PORT` override the bind (default `127.0.0.1:3000`).
+`dev.sh` needs `wasm-ld` for the browser half. A build without it running:
+
+```bash
+. scripts/tools.sh && mkdir -p .build && wasm --release && server --release && gateway --release
+./.build/sbox-b                                   # from this folder: it reads units/ and web/public/
+```
+
+`sbox-b.service` runs that build as a user unit:
+`systemctl --user enable --now $PWD/sbox-b.service`. Its paths name the folder
+it was written for.
+
+`PORT` overrides the port (default 3000). `HOST` is `127.0.0.1` (default) or
+`0.0.0.0`. Keep the default: `/api/*`, `/db` and `/storybook` ask nobody who
+they are, and the storybook can save unit files.
+`SBOX_ROOT` is the folder with `config.yaml`, the secrets and `data/` (default:
+this one), and `SBOX_DB` names another database file.
 `SANDBOX_IMAGE` overrides the image the wall filters on and creates from.
 
 ## The API
@@ -72,9 +96,12 @@ GET    /api/orchestration/healthz
 ```
 
 The lifecycle is a background pipeline: `creating → starting → cloning →
-ready`, persisted to `tmp/orchestration-state.json` and reconciled against the
-container CLI on every read — the CLI is the source of truth for whether a
-sandbox still exists.
+ready`, persisted to SQLite (`data/sbox.db`, tables `sandboxes`, `repos`,
+`volumes` and `transitions`) and reconciled against the container CLI on every
+read — the CLI is the source of truth for whether a sandbox still exists.
+
+A new database takes over the records of `tmp/orchestration-state.json`, the
+file of older versions, once. The file stays as it is.
 
 ### Host MCP plane — `POST /mcp`
 
@@ -96,7 +123,8 @@ The token is generated once into `.sbox-lan-token` (0600, gitignored) and
 printed on creation.
 
 `GET /api/journal?after=<seq>` tails the tool-call log: every call, from every
-client, with arguments, outcome and duration. The wall's log pane reads it.
+client, with arguments, outcome and duration. The last 2000 are in the table
+`journal`, so they survive a restart. Long arguments and answers are cut.
 
 ### Agent planes (`docs/mcp-driver-contract.md`, `docs/execd-contract.md`)
 
@@ -187,7 +215,7 @@ loopback-only until recreated.
 ### The JPEG screen
 
 A wall of many desktops is too heavy for the viewer above: each one is a video
-session. `/screen` is the light way to the same desktop (`src/screen.blood`):
+session. `/screen` is the light way to the same desktop (`server/box/screen.blood`):
 
 | | read-only | read-write |
 |---|---|---|
@@ -218,7 +246,7 @@ desktop:
 else, so the backend's unauthenticated `/api/*` surface stays on loopback.
 
 ```bash
-blood build sbox.lan.main -o .build/sbox-lan
+. scripts/tools.sh && gateway --release
 ./.build/sbox-lan            # 127.0.0.1:7777 (default)
 ./.build/sbox-lan --lan      # 0.0.0.0:7777
 ```
@@ -236,38 +264,45 @@ container whose reachability into the host is a mount declared at create.
 
 ```
 sbox-b/
-├── package.blood                 toolchain pin and the `tls` dependency
-├── src/
-│   ├── main.blood                route table (order matters — see below), wall plane, workers
-│   ├── app.blood                 the state every worker shares
-│   ├── config.blood              config.yaml (a small YAML subset) and the environment
-│   ├── util.blood                ports, randomness, timestamps, JSON helpers
-│   ├── http.blood                hand-rolled HTTP/1.1, both directions
-│   ├── wire.blood                one non-blocking connection, plain or TLS
-│   ├── container_cli.blood       THE RUNTIME PORT — Apple `container` ⇄ podman, image matrix
-│   ├── containers.blood          lifecycle, HMAC tokens, readiness, viewer URLs
-│   ├── viewer.blood              the viewer plane: allow-list proxy, TLS
-│   ├── screen.blood              the desktop as JPEG: small to look at, full size to use
-│   ├── orchestration.blood       AJCS lifecycle (with validate.blood and store.blood)
-│   ├── driver.blood              the two agent facades
-│   ├── spacesd.blood             gRPC-Web + hand-rolled protobuf (viewer tickets)
-│   ├── mcp.blood                 THE HOST MCP TOOL SERVER (pool + hands)
-│   ├── journal.blood             the tool-call feed the wall tails
-│   ├── snapshots.blood           best-effort desktop PNG capture
-│   └── lan.blood                 sbox-lan, the LAN gateway (only POST /mcp)
+├── workspace.blood               the three packages and what their dependencies may do
+├── vein/                         the engine: units, templates, styles, expressions (no I/O)
+├── web/                          vein for the browser (wasm), and public/ with host.js
+├── server/
+│   ├── main.blood                start, routes, live updates, restart
+│   ├── routes.blood, errors.blood, world.blood, schema.blood, data.blood
+│   │                             API units to HTTP and OpenAPI, table units to SQLite
+│   └── box/                      the sandboxes
+│       ├── answers.blood         what the routes with `run: box.…` call
+│       ├── app.blood             the state every worker shares
+│       ├── config.blood          config.yaml (a small YAML subset) and the environment
+│       ├── container_cli.blood   THE RUNTIME PORT — Apple `container` ⇄ podman, image matrix
+│       ├── containers.blood      lifecycle, HMAC tokens, readiness, viewer URLs
+│       ├── orchestration.blood   AJCS lifecycle (with validate.blood and store.blood)
+│       ├── legacy.blood          takes over the state file of older versions
+│       ├── plane.blood           the threads and listeners of the viewer plane
+│       ├── viewer.blood          the viewer plane: allow-list proxy, TLS
+│       ├── screen.blood          the desktop as JPEG: small to look at, full size to use
+│       ├── driver.blood          the two agent facades
+│       ├── spacesd.blood         gRPC-Web + hand-rolled protobuf (viewer tickets)
+│       ├── mcp.blood             THE HOST MCP TOOL SERVER (pool + hands)
+│       ├── journal.blood         the tool-call feed
+│       ├── snapshots.blood       best-effort desktop PNG capture
+│       ├── http.blood, wire.blood, util.blood
+│       └── lan.blood             sbox-lan, the LAN gateway (only POST /mcp)
+├── units/                        api, tables, pages, components, collections — see docs/units.md
+├── scripts/                      dev.sh, tools.sh, units.sh (the contract of all units), shot.sh, clicks.mjs
 ├── desktop/                      the guest image (Containerfile + assets)
-├── docs/                         the three API contracts
+├── docs/                         the three API contracts, and units.md
 └── spike/                        upstream reference material — see spike/README.md
 ```
 
-Routes are matched by prefix **in registration order**, so the two
-orchestration entries must precede the `/api/` catch-all; the catch-all would
-otherwise 404 them.
+A change of a component or a page is on the screen at once. A change of a table
+or an API restarts the server by itself, after the work that runs is done.
 
 ## Container runtimes
 
 Sandboxes are the portable concept; the engine under them is swappable.
-`src/container_cli.blood` is the one seam that knows the difference — every
+`server/box/container_cli.blood` is the one seam that knows the difference — every
 other module issues the same calls and never learns which engine answered.
 
 | Engine | Status | Notes |

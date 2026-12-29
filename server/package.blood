@@ -1,0 +1,11 @@
+Package {
+    name: "sbox"
+    entry: "sbox.main"
+    deps: [
+        Dep { name: "vein" }
+        Dep { name: "hyper", source: .Git { url: "https://github.com/tunnckoCoreHQ/hyper-blood.git", tag: "v0.5.0", path: "pkg/hyper" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

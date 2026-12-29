@@ -1,0 +1,22 @@
+component: issue-list
+group: Tool
+doc: What the contract says about a unit.
+width: 320px
+props:
+  items: {type: list, required: true, doc: "Each one is {level, at, why}."}
+template: |
+  <ul class="issues">
+    <li :for="x, i in items" :key="i" class={x.level}><i class="ph ph-{x.level == 'error' ? 'x-circle' : 'warning'}"/><span><b>{x.at}</b> {x.why}</span></li>
+    <li :if="len(items) == 0" class="fine"><i class="ph ph-check-circle"/><span>Keeps the contract</span></li>
+  </ul>
+css: |
+  .issues { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.45; }
+  li { display: flex; gap: 7px; }
+  li .ph { margin-top: 2px; font-size: 14px; }
+  .error { color: var(--pastel-red); }
+  .warning { color: var(--pastel-amber); }
+  .fine { color: var(--pastel-green); }
+  b { font-family: var(--mono); font-weight: 600; font-size: 11.5px; }
+states:
+  - {name: Fine, props: {items: []}}
+  - {name: Both, props: {items: [{level: error, at: on.toggle, why: "`other` is no state of this unit"}, {level: warning, at: states, why: "no state shows `link: true`"}]}}

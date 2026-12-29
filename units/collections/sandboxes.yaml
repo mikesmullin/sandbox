@@ -1,0 +1,15 @@
+collection: sandboxes
+title: Sandboxes
+icon: cube
+doc: The containers, the desktop in them, and what the tools did there.
+cover: {component: sandbox-tile, state: Shell}
+components:
+  - sandbox-tile
+  - state-dot
+  - desktop-view
+  - sandbox-form
+  - fact-list
+  - state-trail
+  - shell-box
+  - journal-row
+  - empty-note

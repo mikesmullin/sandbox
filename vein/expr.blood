@@ -1,0 +1,679 @@
+namespace vein
+
+@derive(Copy, Eq)
+pub enum Op { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Le, Gt, Ge, And, Or, Else, Not, Neg }
+
+@derive(Copy)
+pub enum Ex {
+    Lit(Val),
+    Var { sym: u32 },
+    Member { of: u32, key: Val },
+    Index { of: u32, at: u32 },
+    Un { op: Op, a: u32 },
+    Bin { op: Op, a: u32, b: u32 },
+    Cond { c: u32, a: u32, b: u32 },
+    Call { fun: Fun, off: u32, len: u32 },
+    Lambda { a: u32, b: u32, body: u32 },
+    ListOf { off: u32, len: u32 },
+    ObjOf { off: u32, len: u32 },
+    Join { off: u32, len: u32 },
+}
+
+@derive(Copy, Eq)
+pub enum Fun {
+    Len, Upper, Lower, Trim, Round, Floor, Ceil, Min, Max, Abs, Sum, JoinWith, Split, Contains, Starts, Ends, Slice, Fixed,
+    ToStr, ToNum, Json, Keys, Values, Map, Filter, Find, Some, Every, Sort, Reverse, Range, Merge, Get, Replace, Type, Bytes, Ms, Plural, Index, ParseJson, Put, Uniq, Flat, Hash,
+    Md, CodeOf, Time, Date, Ago, Since, Count, Sqrt, Sin, Cos, Pow, Group, Search, Grouped, Outline,
+}
+
+const FUNS: [(str, Fun); 59] = [
+    ("len", .Len), ("upper", .Upper), ("lower", .Lower), ("trim", .Trim), ("round", .Round), ("floor", .Floor), ("ceil", .Ceil),
+    ("min", .Min), ("max", .Max), ("abs", .Abs), ("sum", .Sum), ("join", .JoinWith), ("split", .Split), ("contains", .Contains),
+    ("starts", .Starts), ("ends", .Ends), ("slice", .Slice), ("fixed", .Fixed), ("str", .ToStr), ("num", .ToNum), ("json", .Json),
+    ("keys", .Keys), ("values", .Values), ("map", .Map), ("filter", .Filter), ("find", .Find), ("some", .Some), ("every", .Every),
+    ("sort", .Sort), ("reverse", .Reverse), ("range", .Range), ("merge", .Merge), ("get", .Get), ("replace", .Replace),
+    ("type", .Type), ("bytes", .Bytes), ("ms", .Ms), ("plural", .Plural), ("index", .Index), ("parse", .ParseJson),
+    ("put", .Put), ("uniq", .Uniq), ("flat", .Flat), ("hash", .Hash),
+    ("md", .Md), ("code", .CodeOf), ("time", .Time), ("date", .Date), ("ago", .Ago), ("since", .Since), ("count", .Count),
+    ("sqrt", .Sqrt), ("sin", .Sin), ("cos", .Cos), ("pow", .Pow), ("group", .Group), ("search", .Search), ("grouped", .Grouped), ("outline", .Outline),
+]
+
+pub struct Code {
+    pub ex: Vec<Ex>
+    pub args: Vec<u32>
+    pub syms: Vec<str>
+    pub by_name: Map<str, u32>
+}
+
+@derive(Eq, Show)
+pub struct BadCode { pub at: u64, pub why: str }
+
+pub fn Code.new() -> Code { Code { ex: [], args: [], syms: [], by_name: Map.new() } }
+
+pub fn Code.sym(mut c: Code, name: str) -> u32 {
+    if c.by_name.lookup(name) is .Some(id) { return id }
+    let id = c.syms.len().to_u32()
+    c.syms.push(name.clone())
+    c.by_name.insert(name.clone(), id)
+    id
+}
+
+pub fn Code.push(mut c: Code, e: Ex) -> u32 { c.ex.push(e); (c.ex.len() - 1).to_u32() }
+
+@derive(Copy, Eq)
+priv enum Tok { End, Name, Num, Str, Punct }
+
+pub struct Parser {
+    priv src: Vec<u8>
+    priv at: u64
+    priv kind: Tok
+    priv from: u64
+    priv to: u64
+    priv text: str
+    priv depth: u64
+}
+
+pub fn Parser.new(src: str) -> Parser fails { BadCode } {
+    let p = Parser { src: std.bytes.of_str(src), at: 0, kind: .End, from: 0, to: 0, text: "", depth: 0 }
+    p.next()?
+    p
+}
+
+pub fn Parser.done(p: Parser) -> bool { p.kind is .End }
+
+priv fn is_name_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn Parser.byte(p: Parser, i: u64) -> u8 { if i < p.src.len() { p.src[i] } else { 0 } }
+
+priv fn Parser.next(mut p: Parser) fails { BadCode } {
+    while p.at < p.src.len() && (p.byte(p.at) == ' ' || p.byte(p.at) == '\n' || p.byte(p.at) == '\t' || p.byte(p.at) == '\r') { p.at += 1 }
+    p.from = p.at
+    if p.at >= p.src.len() { p.kind = .End; p.to = p.at; return }
+    let c = p.byte(p.at)
+    if is_name_start(c) {
+        while is_name_start(p.byte(p.at)) || is_digit(p.byte(p.at)) { p.at += 1 }
+        p.kind = .Name
+    } else if is_digit(c) {
+        while is_digit(p.byte(p.at)) || (p.byte(p.at) == '.' && is_digit(p.byte(p.at + 1))) { p.at += 1 }
+        p.kind = .Num
+    } else if c == '\'' || c == '"' {
+        let out = std.bytes.Bytes.new()
+        p.at += 1
+        while p.byte(p.at) != c {
+            if p.at >= p.src.len() { fail BadCode { at: p.from, why: "this text never ends" } }
+            if p.byte(p.at) == '\\' {
+                p.at += 1
+                let e = p.byte(p.at)
+                out.push_byte(if e == 'n' { '\n' } else if e == 'r' { '\r' } else if e == 't' { '\t' } else { e })
+            } else { out.push_byte(p.byte(p.at)) }
+            p.at += 1
+        }
+        p.at += 1
+        p.text = std.bytes.Bytes.into_str_lossy(move out)
+        p.kind = .Str
+    } else {
+        let d = p.byte(p.at + 1)
+        let two = (c == '=' && (d == '=' || d == '>')) || (c == '!' && d == '=') || (c == '<' && d == '=') || (c == '>' && d == '=') || (c == '&' && d == '&') || (c == '|' && d == '|') || (c == '?' && d == '?')
+        p.at += if two { 2 } else { 1 }
+        p.kind = .Punct
+    }
+    p.to = p.at
+}
+
+priv fn Parser.word(p: Parser) -> str { std.text.from_utf8_lossy(p.src[p.from..p.to]) }
+priv fn Parser.is(p: Parser, s: str) -> bool { (p.kind is .Punct || p.kind is .Name) && same(p.src[p.from..p.to], s) }
+
+priv fn Parser.take(mut p: Parser, s: str) -> bool fails { BadCode } {
+    if !p.is(s) { return false }
+    p.next()?
+    true
+}
+
+priv fn Parser.want(mut p: Parser, s: str) fails { BadCode } {
+    if !p.take(s)? { fail BadCode { at: p.from, why: "expected `$s`" } }
+}
+
+priv fn Parser.name(mut p: Parser) -> str fails { BadCode } {
+    if !(p.kind is .Name) { fail BadCode { at: p.from, why: "expected a name" } }
+    let w = p.word()
+    p.next()?
+    w
+}
+
+priv fn Parser.binary(p: Parser) -> (Op, u64) {
+    if !(p.kind is .Punct) { return (.Add, 0) }
+    let w = p.word()
+    match w {
+        "??" => (.Else, 1), "||" => (.Or, 2), "&&" => (.And, 3), "==" => (.Eq, 4), "!=" => (.Ne, 4),
+        "<" => (.Lt, 5), "<=" => (.Le, 5), ">" => (.Gt, 5), ">=" => (.Ge, 5),
+        "+" => (.Add, 6), "-" => (.Sub, 6), "*" => (.Mul, 7), "/" => (.Div, 7), "%" => (.Rem, 7),
+        _ => (.Add, 0),
+    }
+}
+
+pub fn Parser.expr(mut p: Parser, mut c: Code, mut h: Heap) -> u32 fails { BadCode } {
+    p.depth += 1
+    if p.depth > 60 { fail BadCode { at: p.from, why: "this nests too deep" } }
+    if p.kind is .Name && p.arrow_after_name() {
+        let a = p.name()?
+        p.want("=>")?
+        let a_sym = c.sym(a)
+        let body = p.expr(mut c, mut h)?
+        p.depth -= 1
+        return c.push(Ex.Lambda { a: a_sym, b: std.u32.MAX, body })
+    }
+    let cond = p.climb(mut c, mut h, 1)?
+    let out = cond
+    if p.is("?") {
+        p.next()?
+        let a = p.expr(mut c, mut h)?
+        p.want(":")?
+        let b = p.expr(mut c, mut h)?
+        out = c.push(Ex.Cond { c: cond, a, b })
+    }
+    p.depth -= 1
+    out
+}
+
+priv fn Parser.arrow_after_name(p: Parser) -> bool {
+    let i = p.at
+    while p.byte(i) == ' ' { i += 1 }
+    p.byte(i) == '=' && p.byte(i + 1) == '>'
+}
+
+priv fn Parser.climb(mut p: Parser, mut c: Code, mut h: Heap, least: u64) -> u32 fails { BadCode } {
+    let a = p.unary(mut c, mut h)?
+    while true {
+        let (op, power) = p.binary()
+        if power == 0 || power < least { break }
+        p.next()?
+        let b = p.climb(mut c, mut h, power + 1)?
+        a = c.push(Ex.Bin { op, a, b })
+    }
+    a
+}
+
+priv fn Parser.unary(mut p: Parser, mut c: Code, mut h: Heap) -> u32 fails { BadCode } {
+    if p.take("!")? { let a = p.unary(mut c, mut h)?; return c.push(Ex.Un { op: .Not, a }) }
+    if p.take("-")? { let a = p.unary(mut c, mut h)?; return c.push(Ex.Un { op: .Neg, a }) }
+    let e = p.primary(mut c, mut h)?
+    while true {
+        if p.take(".")? {
+            let n = p.name()?
+            let key = h.str(n)
+            e = c.push(Ex.Member { of: e, key })
+        } else if p.take("[")? {
+            let at = p.expr(mut c, mut h)?
+            p.want("]")?
+            e = c.push(Ex.Index { of: e, at })
+        } else { break }
+    }
+    e
+}
+
+priv fn Parser.primary(mut p: Parser, mut c: Code, mut h: Heap) -> u32 fails { BadCode } {
+    let at = p.from
+    match p.kind {
+        .End => fail BadCode { at, why: "the expression ends too early" },
+        .Num => {
+            let .Ok(n) = try std.num.parse_f64(p.word()) else { fail BadCode { at, why: "not a number" } }
+            p.next()?
+            return c.push(Ex.Lit(Val.Num(n)))
+        },
+        .Str => {
+            let v = h.str(p.text)
+            p.next()?
+            return c.push(Ex.Lit(v))
+        },
+        .Name => {
+            let w = p.name()?
+            if w == "true" { return c.push(Ex.Lit(Val.Bool(true))) }
+            if w == "false" { return c.push(Ex.Lit(Val.Bool(false))) }
+            if w == "null" { return c.push(Ex.Lit(Val.Null)) }
+            if p.is("(") {
+                let fun: Option<Fun> = .None
+                for (name, f) in FUNS { if name == w { fun = .Some(f) } }
+                let .Some(f) = fun else { fail BadCode { at, why: "there is no function `$w`" } }
+                p.next()?
+                let list = p.items(mut c, mut h, ")")?
+                let off = c.args.len().to_u32()
+                for x in list { c.args.push(x) }
+                return c.push(Ex.Call { fun: f, off, len: list.len().to_u32() })
+            }
+            let sym = c.sym(w)
+            return c.push(Ex.Var { sym })
+        },
+        .Punct => {},
+    }
+    if p.take("(")? {
+        let e = p.expr(mut c, mut h)?
+        p.want(")")?
+        return e
+    }
+    if p.take("[")? {
+        let list = p.items(mut c, mut h, "]")?
+        let off = c.args.len().to_u32()
+        for x in list { c.args.push(x) }
+        return c.push(Ex.ListOf { off, len: list.len().to_u32() })
+    }
+    if p.take("{")? {
+        let list: Vec<u32> = []
+        while !p.is("}") {
+            let quoted = p.kind is .Str
+            let key = if quoted { let t = p.text.clone(); p.next()?; t } else { p.name()? }
+            let k = h.str(key)
+            list.push(c.push(Ex.Lit(k)))
+            if p.take(":")? { list.push(p.expr(mut c, mut h)?) }
+            else { let sym = c.sym(key); list.push(c.push(Ex.Var { sym })) }
+            if !p.take(",")? { break }
+        }
+        p.want("}")?
+        let off = c.args.len().to_u32()
+        for x in list { c.args.push(x) }
+        return c.push(Ex.ObjOf { off, len: (list.len() / 2).to_u32() })
+    }
+    fail BadCode { at, why: "did not expect `${p.word()}`" }
+}
+
+priv fn Parser.items(mut p: Parser, mut c: Code, mut h: Heap, close: str) -> Vec<u32> fails { BadCode } {
+    let list: Vec<u32> = []
+    while !p.is(close) {
+        list.push(p.expr(mut c, mut h)?)
+        if !p.take(",")? { break }
+    }
+    p.want(close)?
+    list
+}
+
+pub fn Code.read(mut c: Code, mut h: Heap, src: str) -> u32 fails { BadCode } {
+    let p = Parser.new(src)?
+    let e = p.expr(mut c, mut h)?
+    if !p.done() { fail BadCode { at: p.from, why: "did not expect `${p.word()}`" } }
+    e
+}
+
+pub fn Code.read_text(mut c: Code, mut h: Heap, src: str) -> u32 fails { BadCode } {
+    let parts: Vec<u32> = []
+    let b: [u8] = src
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < b.len() {
+        if b[i] != '{' { i += 1; continue }
+        if i > from { let t = h.str(src[from..i]); parts.push(c.push(Ex.Lit(t))) }
+        let open = i + 1
+        let depth: u64 = 0
+        let quote: u8 = 0
+        while i < b.len() {
+            if quote != 0 { if b[i] == quote { quote = 0 } }
+            else if b[i] == '\'' || b[i] == '"' { quote = b[i] }
+            else if b[i] == '{' { depth += 1 }
+            else if b[i] == '}' { depth -= 1; if depth == 0 { break } }
+            i += 1
+        }
+        if i >= b.len() { fail BadCode { at: open, why: "this `{` has no `}`" } }
+        parts.push(c.read(mut h, src[open..i])?)
+        i += 1
+        from = i
+    }
+    if from < b.len() { let t = h.str(src[from..]); parts.push(c.push(Ex.Lit(t))) }
+    if parts.len() == 1 { return parts[0] }
+    let off = c.args.len().to_u32()
+    for x in parts { c.args.push(x) }
+    c.push(Ex.Join { off, len: parts.len().to_u32() })
+}
+
+@derive(Copy)
+pub struct Bind { pub sym: u32, pub val: Val }
+
+pub struct Scope { pub binds: Vec<Bind>, pub floor: u64 }
+
+pub fn Scope.new() -> Scope { Scope { binds: [], floor: 0 } }
+pub fn Scope.add(mut s: Scope, sym: u32, val: Val) { s.binds.push(Bind { sym, val }) }
+
+pub fn Scope.find(s: Scope, sym: u32) -> Val {
+    let i = s.binds.len()
+    while i > s.floor {
+        i -= 1
+        if s.binds[i].sym == sym { return s.binds[i].val }
+    }
+    Val.Null
+}
+
+pub fn Scope.put(mut s: Scope, sym: u32, val: Val) {
+    let i = s.binds.len()
+    while i > s.floor {
+        i -= 1
+        if s.binds[i].sym == sym { s.binds[i].val = val; return }
+    }
+}
+
+pub fn Code.run(c: Code, mut h: Heap, mut s: Scope, e: u32) -> Val {
+    match c.ex[e.to_u64()] {
+        .Lit(v) => v,
+        .Var { sym } => s.find(sym),
+        .Member { of, key } => {
+            let v = c.run(mut h, mut s, of)
+            if v is .Obj { .. } { h.get(v, h.raw(key)) } else if same(h.raw(key), "length") { Val.of_u64(v.len()) } else { Val.Null }
+        },
+        .Index { of, at } => {
+            let v = c.run(mut h, mut s, of)
+            pick(h, v, c.run(mut h, mut s, at))
+        },
+        .Un { op, a } => {
+            let v = c.run(mut h, mut s, a)
+            if op == .Not { Val.Bool(!h.truthy(v)) } else { Val.Num(0.0 - v.num()) }
+        },
+        .Bin { op, a, b } => {
+            let x = c.run(mut h, mut s, a)
+            if op == .And { return if h.truthy(x) { c.run(mut h, mut s, b) } else { x } }
+            if op == .Or { return if h.truthy(x) { x } else { c.run(mut h, mut s, b) } }
+            if op == .Else { return if x is .Null { c.run(mut h, mut s, b) } else { x } }
+            binary(mut h, op, x, c.run(mut h, mut s, b))
+        },
+        .Cond { c: cond, a, b } => {
+            let t = c.run(mut h, mut s, cond)
+            c.run(mut h, mut s, if h.truthy(t) { a } else { b })
+        },
+        .Lambda { .. } => Val.Null,
+        .ListOf { off, len } => {
+            let items: Vec<Val> = []
+            for i in 0..len.to_u64() { items.push(c.run(mut h, mut s, c.args[off.to_u64() + i])) }
+            h.list(items)
+        },
+        .ObjOf { off, len } => {
+            let items: Vec<Val> = []
+            for i in 0..len.to_u64() * 2 { items.push(c.run(mut h, mut s, c.args[off.to_u64() + i])) }
+            h.obj(items)
+        },
+        .Join { off, len } => {
+            let out = std.bytes.Bytes.new()
+            for i in 0..len.to_u64() { let v = c.run(mut h, mut s, c.args[off.to_u64() + i]); h.show(v, mut out) }
+            let at = h.text.len()
+            h.text.push_bytes(out)
+            h.since(at)
+        },
+        .Call { fun, off, len } => c.call(mut h, mut s, fun, off.to_u64(), len.to_u64()),
+    }
+}
+
+priv fn pick(h: Heap, v: Val, at: Val) -> Val {
+    match v {
+        .List { .. } => if at is .Num(n) && n >= 0.0 && n < 4.0e9 { h.at(v, n.to_u64()) } else { Val.Null },
+        .Obj { .. } => h.get(v, h.raw(at)),
+        _ => Val.Null,
+    }
+}
+
+priv fn less(h: Heap, x: Val, y: Val) -> bool {
+    if x is .Str { .. } && y is .Str { .. } {
+        let (a, b) = (h.raw(x), h.raw(y))
+        let i: u64 = 0
+        while i < a.len() && i < b.len() {
+            if a[i] != b[i] { return a[i] < b[i] }
+            i += 1
+        }
+        return a.len() < b.len()
+    }
+    x.num() < y.num()
+}
+
+priv fn binary(mut h: Heap, op: Op, x: Val, y: Val) -> Val {
+    match op {
+        .Eq => Val.Bool(h.eq(x, y)),
+        .Ne => Val.Bool(!h.eq(x, y)),
+        .Lt => Val.Bool(less(h, x, y)),
+        .Gt => Val.Bool(less(h, y, x)),
+        .Le => Val.Bool(!less(h, y, x)),
+        .Ge => Val.Bool(!less(h, x, y)),
+        .Add => {
+            if x is .Str { .. } || y is .Str { .. } {
+                let out = std.bytes.Bytes.new()
+                h.show(x, mut out)
+                h.show(y, mut out)
+                let at = h.text.len()
+                h.text.push_bytes(out)
+                return h.since(at)
+            }
+            if x is .List { .. } && y is .List { .. } {
+                let items: Vec<Val> = []
+                for i in 0..x.len() { items.push(h.at(x, i)) }
+                for i in 0..y.len() { items.push(h.at(y, i)) }
+                return h.list(items)
+            }
+            Val.Num(x.num() + y.num())
+        },
+        .Sub => Val.Num(x.num() - y.num()),
+        .Mul => Val.Num(x.num() * y.num()),
+        .Div => if y.num() == 0.0 { Val.Num(0.0) } else { Val.Num(x.num() / y.num()) },
+        .Rem => if y.num() == 0.0 { Val.Num(0.0) } else { let q = std.f64.floor(x.num() / y.num()); Val.Num(x.num() - q * y.num()) },
+        _ => Val.Null,
+    }
+}
+
+priv fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) { if b < 128 || b >= 192 { n += 1 } }
+    n
+}
+
+priv fn put_str(mut h: Heap, s: str) -> Val { h.str(s) }
+
+priv fn Code.each(c: Code, mut h: Heap, mut s: Scope, f: u32, v: Val) -> Val {
+    let .Lambda { a, body, .. } = c.ex[f.to_u64()] else { return c.run(mut h, mut s, f) }
+    s.add(a, v)
+    let out = c.run(mut h, mut s, body)
+    let _ = s.binds.pop() ?? Bind { sym: 0, val: Val.Null }
+    out
+}
+
+priv fn Code.over(c: Code, mut h: Heap, mut s: Scope, fun: Fun, x: Val, off: u64, n: u64) -> Val {
+    if n < 2 && !(fun is .Sum | .Sort) { return Val.Null }
+    let out: Vec<Val> = []
+    let total: f64 = 0.0
+    let keyed: Vec<(Val, Val)> = []
+    for i in 0..x.len() {
+        let item = h.at(x, i)
+        let r = if n > 1 { c.each(mut h, mut s, c.args[off + 1], item) } else { item }
+        let yes = h.truthy(r)
+        match fun {
+            .Map => out.push(r),
+            .Filter => { if yes { out.push(item) } },
+            .Find => { if yes { return item } },
+            .Index => { if yes { return Val.of_u64(i) } },
+            .Some => { if yes { return Val.Bool(true) } },
+            .Every => { if !yes { return Val.Bool(false) } },
+            .Sum => total += r.num(),
+            _ => keyed.push((r, item)),
+        }
+    }
+    match fun {
+        .Map | .Filter => h.list(out),
+        .Some => Val.Bool(false),
+        .Every => Val.Bool(true),
+        .Sum => Val.Num(total),
+        .Sort => {
+            keyed.sort_by({ a, b => if less(h, a.0, b.0) { Ordering.Less } else if less(h, b.0, a.0) { Ordering.Greater } else { Ordering.Equal } })
+            for (_, item) in keyed { out.push(item) }
+            h.list(out)
+        },
+        .Index => Val.Num(-1.0),
+        .Group => {
+            let at: Map<str, u64> = Map.new()
+            let names: Vec<Val> = []
+            let lists: Vec<Vec<Val>> = []
+            for (k, item) in keyed {
+                let key = std.bytes.Bytes.new()
+                h.show(k, mut key)
+                let name = std.bytes.Bytes.into_str_lossy(move key)
+                let i: u64 = at.lookup(name) ?? lists.len()
+                if i == lists.len() { names.push(h.str(name)); at.insert(name, i); lists.push([]) }
+                lists[i].push(item)
+            }
+            for i in 0..lists.len() { out.push(names[i]); out.push(h.list(lists[i].clone())) }
+            h.obj(out)
+        },
+        _ => Val.Null,
+    }
+}
+
+priv fn Code.call(c: Code, mut h: Heap, mut s: Scope, fun: Fun, off: u64, n: u64) -> Val {
+    let x = if n > 0 { c.run(mut h, mut s, c.args[off]) } else { Val.Null }
+    if fun is .Map | .Filter | .Find | .Some | .Every | .Sort | .Sum | .Index | .Group { return c.over(mut h, mut s, fun, x, off, n) }
+    let y = if n > 1 { c.run(mut h, mut s, c.args[off + 1]) } else { Val.Null }
+    let z = if n > 2 { c.run(mut h, mut s, c.args[off + 2]) } else { Val.Null }
+    match fun {
+        .Len => Val.of_u64(if x is .Str { .. } { char_count(h.text_of(x)) } else { x.len() }),
+        .Upper => { let t = std.text.ascii_upper_str(h.text_of(x)); put_str(mut h, t) },
+        .Lower => { let t = std.text.ascii_lower_str(h.text_of(x)); put_str(mut h, t) },
+        .Trim => { let t = h.text_of(x); put_str(mut h, t.trim()) },
+        .Round => Val.Num(std.f64.floor(x.num() + 0.5)),
+        .Floor => Val.Num(std.f64.floor(x.num())),
+        .Ceil => Val.Num(0.0 - std.f64.floor(0.0 - x.num())),
+        .Abs => Val.Num(if x.num() < 0.0 { 0.0 - x.num() } else { x.num() }),
+        .Min | .Max => {
+            let items: Vec<Val> = []
+            if n == 1 { for i in 0..x.len() { items.push(h.at(x, i)) } } else { items.push(x); items.push(y); if n > 2 { items.push(z) } }
+            if items.is_empty() { return Val.Num(0.0) }
+            let best = items[0].num()
+            for v in items { if (fun is .Min && v.num() < best) || (fun is .Max && v.num() > best) { best = v.num() } }
+            Val.Num(best)
+        },
+        .JoinWith => {
+            let out = std.bytes.Bytes.new()
+            for i in 0..x.len() { if i > 0 { h.show(y, mut out) }; h.show(h.at(x, i), mut out) }
+            let at = h.text.len()
+            h.text.push_bytes(out)
+            h.since(at)
+        },
+        .Split => {
+            let by = h.text_of(y)
+            let whole = h.text_of(x)
+            let items: Vec<Val> = []
+            if by.is_empty() { items.push(x) } else { for part in whole.split(by) { items.push(h.str(part)) } }
+            h.list(items)
+        },
+        .Contains => match x {
+            .List { .. } => { for i in 0..x.len() { if h.eq(h.at(x, i), y) { return Val.Bool(true) } }; Val.Bool(false) },
+            .Obj { .. } => Val.Bool(h.has(x, h.raw(y))),
+            _ => { let part = h.text_of(y); Val.Bool(h.text_of(x).contains(part)) },
+        },
+        .Starts => { let part = h.text_of(y); Val.Bool(h.text_of(x).starts_with(part)) },
+        .Ends => { let part = h.text_of(y); Val.Bool(h.text_of(x).ends_with(part)) },
+        .Slice => {
+            let from = if y.num() > 0.0 { y.num().to_u64() } else { 0 }
+            if x is .List { .. } {
+                let to = if n > 2 && z.num() >= 0.0 { std.num.min(z.num().to_u64(), x.len()) } else { x.len() }
+                let items: Vec<Val> = []
+                for i in from..std.num.max(from, to) { items.push(h.at(x, i)) }
+                return h.list(items)
+            }
+            let t = h.text_of(x)
+            let to = if n > 2 && z.num() >= 0.0 { z.num().to_u64() } else { std.u64.MAX }
+            let out = std.bytes.Bytes.new()
+            let i: u64 = 0
+            for ch in t.chars() { if i >= from && i < to { let _ = out.push_scalar(ch) }; i += 1 }
+            let at = h.text.len()
+            h.text.push_bytes(out)
+            h.since(at)
+        },
+        .Fixed => { let t = fixed(x.num(), if n > 1 { y.num().to_u64() } else { 0 }); put_str(mut h, t) },
+        .ToStr => {
+            let out = std.bytes.Bytes.new()
+            h.show(x, mut out)
+            let at = h.text.len()
+            h.text.push_bytes(out)
+            h.since(at)
+        },
+        .ToNum => match x { .Str { .. } => { let t = h.text_of(x); Val.Num(std.num.parse_f64(t.trim()) ?? 0.0) }, _ => Val.Num(x.num()) },
+        .Json => { let t = if y.num() > 0.0 { pretty(h, x, 0) } else { h.json_str(x) }; put_str(mut h, t) },
+        .Hash => { let sum: u64 = 7; for ch in h.text_of(x).chars() { sum = (sum * 31 + ch.to_u64()) % 4_294_967_296 }; Val.of_u64(sum) },
+        .ParseJson => { let t = h.text_of(x); h.parse(t) ?? Val.Null },
+        .Keys => { let items: Vec<Val> = []; for i in 0..x.len() { items.push(h.key_at(x, i)) }; h.list(items) },
+        .Values => { let items: Vec<Val> = []; for i in 0..x.len() { items.push(h.val_at(x, i)) }; h.list(items) },
+        .Reverse => { let items: Vec<Val> = []; let i = x.len(); while i > 0 { i -= 1; items.push(h.at(x, i)) }; h.list(items) },
+        .Range => { let items: Vec<Val> = []; for i in 0..std.num.min(if x.num() > 0.0 { x.num().to_u64() } else { 0 }, 10_000) { items.push(Val.of_u64(i)) }; h.list(items) },
+        .Merge => {
+            let out = if x is .Obj { .. } { x } else { h.obj([]) }
+            for i in 0..y.len() { out = h.with(out, h.key_at(y, i), h.val_at(y, i)) }
+            out
+        },
+        .Put => { let o = if x is .Obj { .. } { x } else { h.obj([]) }; h.with(o, y, z) },
+        .Uniq => { let items: Vec<Val> = []; for i in 0..x.len() { let v = h.at(x, i); if !items.any({ o => h.eq(o, v) }) { items.push(v) } }; h.list(items) },
+        .Flat => { let items: Vec<Val> = []; for i in 0..x.len() { let v = h.at(x, i); if v is .List { .. } { for k in 0..v.len() { items.push(h.at(v, k)) } } else { items.push(v) } }; h.list(items) },
+        .Get => { let v = pick(h, x, y); if v is .Null { z } else { v } },
+        .Replace => { let (a, b, d) = (h.text_of(x), h.text_of(y), h.text_of(z)); let t = if b.is_empty() { a } else { a.replace(b, d) }; put_str(mut h, t) },
+        .Type => { let t = match x { .Null => "null", .Bool(_) => "bool", .Num(_) => "num", .Str { .. } => "str", .List { .. } => "list", .Obj { .. } => "obj" }; put_str(mut h, t) },
+        .Bytes => { let t = byte_size(x.num()); put_str(mut h, t) },
+        .Ms => { let t = duration(x.num()); put_str(mut h, t) },
+        .Md => { let t = h.text_of(x); if n > 1 { let row = inline(mut h, t, 0); h.list(row) } else { markdown(mut h, t) } },
+        .CodeOf => { let (t, lang) = (h.text_of(x), h.text_of(y)); let items = code_of(mut h, t, lang); h.list(items) },
+        .Time => Val.Num(ms_of(h, x)),
+        .Date => { let t = date_text(ms_of(h, x), if n > 1 { h.text_of(y) } else { "YYYY-MM-DD HH:mm" }, z.num()); put_str(mut h, t) },
+        .Ago => { let t = ago(ms_of(h, x), ms_of(h, y)); put_str(mut h, t) },
+        .Since => { let t = since(ms_of(h, x), ms_of(h, y)); put_str(mut h, t) },
+        .Count => { let t = count_text(x.num()); put_str(mut h, t) },
+        .Sqrt => Val.Num(if x.num() > 0.0 { std.f64.sqrt(x.num()) } else { 0.0 }),
+        .Sin => Val.Num(std.f64.sin(x.num())),
+        .Cos => Val.Num(std.f64.cos(x.num())),
+        .Pow => Val.Num(std.f64.pow(x.num(), y.num())),
+        .Search => { let q = h.text_of(y); search(mut h, x, q, z) },
+        .Grouped => { let out: Vec<Val> = []; grouped(mut h, x, y, z, 0, "", mut out); h.list(out) },
+        .Outline => outline(mut h, x),
+        .Plural => { let word = h.text_of(y); let t = "${std.f64.floor(x.num()).to_i64()} $word${if x.num() == 1.0 { "" } else { "s" }}"; put_str(mut h, t) },
+        _ => Val.Null,
+    }
+}
+
+priv fn ms_of(h: Heap, v: Val) -> f64 { match v { .Num(n) => n, .Str { .. } => time_ms(h.text_of(v)), _ => -1.0 } }
+
+priv fn pretty(h: Heap, v: Val, depth: u64) -> str {
+    let pad = "\n"
+    for _ in 0..depth { pad.push("  ") }
+    let (open, close) = match v { .List { .. } => ("[", "]"), .Obj { .. } => ("{", "}"), _ => ("", "") }
+    if open == "" || v.len() == 0 { return h.json_str(v) }
+    let out = open.clone()
+    for i in 0..v.len() {
+        if i > 0 { out.push(",") }
+        out.push("$pad  ")
+        if v is .Obj { .. } { out.push(h.json_str(h.key_at(v, i))); out.push(": "); out.push(pretty(h, h.val_at(v, i), depth + 1)) } else { out.push(pretty(h, h.at(v, i), depth + 1)) }
+    }
+    out.push(pad)
+    out.push(close)
+    out
+}
+
+pub fn fixed(n: f64, places: u64) -> str {
+    let scale: f64 = 1.0
+    let p = std.num.min(places, 9)
+    for _ in 0..p { scale = scale * 10.0 }
+    let whole = std.f64.floor((if n < 0.0 { 0.0 - n } else { n }) * scale + 0.5)
+    if whole > 9.0e15 { return "$n" }
+    let u = whole.to_u64()
+    let s = scale.to_u64()
+    let out = if n < 0.0 && u > 0 { "-" } else { "" }
+    out.push_u64(u / s)
+    if p > 0 {
+        let rest = "${u % s}"
+        out.push(".")
+        for _ in rest.len()..p { out.push("0") }
+        out.push(rest)
+    }
+    out
+}
+
+pub fn byte_size(n: f64) -> str {
+    let units = ["B", "KB", "MB", "GB", "TB"]
+    let i: u64 = 0
+    let x = n
+    while x >= 1024.0 && i < 4 { x = x / 1024.0; i += 1 }
+    "${fixed(x, if i == 0 { 0 } else { 1 })} ${units[i]}"
+}
+
+pub fn duration(ms: f64) -> str {
+    if ms < 1000.0 { return "${fixed(ms, 0)}ms" }
+    if ms < 60_000.0 { return "${fixed(ms / 1000.0, 1)}s" }
+    let s = (ms / 1000.0).to_u64()
+    if s < 3600 { return "${s / 60}m ${s % 60}s" }
+    "${s / 3600}h ${s % 3600 / 60}m"
+}

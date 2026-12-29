@@ -1,6 +1,8 @@
 /.build/
+/data/
+/web/public/vein.wasm
 /desktop/dist/
 /.cua-secret
 /.sbox-lan-token
-/tmp/
 /.viewer-tls/
+/tmp/

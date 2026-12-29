@@ -1,0 +1,34 @@
+namespace sbox
+
+pub struct Api { pub base: str, pub errors: str }
+
+pub fn say_error(form: str, status: u16, code: str, message: str, fix: str = "") -> http.Response {
+    if form.is_empty() { return hyper.problem(status, code, message, fix) }
+    let h = vein.Heap.new()
+    let what = if form == "text" { h.str(message) } else { pack(mut h, [("code", h.str(code)), ("message", h.str(message))]) }
+    let body = pack(mut h, [("error", what)])
+    http.Response.text(status, h.json_str(body)).with_content_type("application/json; charset=utf-8")
+}
+
+pub fn say_issues(form: str, issues: Vec<hyper.Issue>) -> http.Response {
+    if form.is_empty() { return hyper.invalid(issues.clone()) }
+    say_error(form, 400, "invalid_field", std.text.join([i.message.clone() for i in issues], " "))
+}
+
+priv fn fits(pattern: str, path: str) -> bool {
+    let (a, b) = (pattern.split("/"), path.split("/"))
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] && (b[i].is_empty() || !a[i].starts_with("{")) { return false } }
+    true
+}
+
+pub fn World.missing(w: World, method: str, path: str) -> Option<http.Response> {
+    let best: Option<Api> = .None
+    for a in w.apis { if (path == a.base || path.starts_with("${a.base}/")) && a.base.len() >= (match best { .Some(b) => b.base.len(), .None => 0 }) { best = .Some(a.clone()) } }
+    let form = match best { .Some(b) => b.errors.clone(), .None => if path.starts_with("/api/") { "" } else { return .None } }
+    let verbs: Vec<str> = []
+    for r in w.routes { if r.starts() && fits(r.path, path) && !verbs.contains(r.verb) { verbs.push(r.verb.clone()) } }
+    if verbs.is_empty() && path.split("/").len() == 2 { return .None }
+    if verbs.is_empty() || form == "text" { return .Some(say_error(form, 404, if form.is_empty() { "route_missing" } else { "not_found" }, if form == "text" { "API not found" } else { "There is no route $method $path" }, "GET /openapi.json lists them.")) }
+    .Some(say_error(form, 405, "method_not_allowed", "Use ${std.text.join(verbs, " or ")}").with_header("Allow", std.text.join(verbs, ", ")))
+}

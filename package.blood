@@ -1,9 +1,0 @@
-Package {
-    name: "sbox"
-    entry: "sbox.main"
-    toolchain: "0.0.24"
-    deps: [
-        Dep { name: "tls", source: .Blood, caps: [.Fs] }
-        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
-    ]
-}

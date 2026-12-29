@@ -1,0 +1,32 @@
+api: db
+base: /api/db
+doc: What /db shows. These are functions of the host, because the schema and the tables are not known to a statement.
+routes:
+  schema:
+    get: /schema
+    doc: The tables of the units, and where the database differs from them.
+    run: db.schema
+    out: {tables: any, drift: any, broken: any}
+  rows:
+    get: /rows
+    doc: The rows of one table.
+    in:
+      table: {type: str, required: true, example: sandboxes}
+      find: {type: str, doc: Only rows with this text in any column.}
+      sort: {type: str, doc: A column.}
+      desc: {type: bool, default: false}
+      limit: {type: int, min: 1, max: 500, default: 50}
+      offset: {type: int, min: 0, default: 0}
+    run: db.rows
+    errors:
+      table_missing: {status: 404, message: No unit defines this table.}
+    out: {columns: any, rows: any, total: int}
+  query:
+    post: /query
+    doc: One SELECT. It cannot write, and it gives at most 500 rows.
+    in:
+      sql: {type: str, required: true, min: 1, max: 20000, example: "SELECT state, count(*) AS n FROM sandboxes GROUP BY state"}
+    run: db.query
+    errors:
+      query_refused: {status: 422, message: SQLite refuses this., fix: Write one SELECT over the tables of the schema.}
+    out: {columns: any, rows: any, total: int, more: bool}

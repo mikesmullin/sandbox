@@ -1,0 +1,47 @@
+namespace sbox.box
+
+const JOBS: u64 = 16
+const FEEDS: u64 = 24
+const VIEWS: u64 = 48
+pub const CREW: u64 = 136
+
+pub struct Plane { local: Option<std.os.Fd>, lan: Option<std.os.Fd>, identity: Option<(Vec<u8>, Vec<u8>)> }
+
+fn print(line: str) needs { Sys } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+pub fn bind(host: str, port: u16) -> std.os.Fd needs { Sys } fails { std.sys.IoError } {
+    std.sys.Net.listen(address(host, port)?, std.sys.ListenOptions {})?
+}
+
+fn listen_on(host: str, port: u16, note: str) -> Option<std.os.Fd> needs { Sys } {
+    match move (try bind(host, port)) {
+        .Err(e) => { std.sys.Stdio.eprintln("[viewer] cannot bind $host:$port: $e"); .None }
+        .Ok(fd) => { print(note); .Some(move fd) }
+    }
+}
+
+pub fn open_plane(app: App) -> Plane needs { Sys } {
+    let .Some(host) = app.settings.viewer_host() else { return Plane { local: .None, lan: .None, identity: .None } }
+    let .Some(port) = app.settings.viewer_port() else { return Plane { local: .None, lan: .None, identity: .None } }
+    print("sbox-b  viewer plane: https://$host:$port (LAN) + http://127.0.0.1:$port (local)")
+    let identity: Option<(Vec<u8>, Vec<u8>)> = match move (try viewer_identity(app, host)) {
+        .Err(e) => { std.sys.Stdio.eprintln("[viewer] TLS: ${e.why}"); .None }
+        .Ok(pair) => .Some(move pair)
+    }
+    let lan: Option<std.os.Fd> = if identity is .Some(_) { listen_on(host, port, "[viewer] LAN viewer plane on  https://$host:$port  (TLS: a secure context, so the page keeps WebCodecs/H.264)") } else { .None }
+    let local = listen_on("127.0.0.1", port, "[viewer] local viewer plane on http://127.0.0.1:$port  (loopback is already a secure context)")
+    Plane { local: move local, lan: move lan, identity: move identity }
+}
+
+pub fn Plane.close(move p: Plane) needs { Sys } {
+    let Plane { local, lan, identity: _ } = move p
+    match move local { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => {} }
+    match move lan { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => {} }
+}
+
+pub fn work(app: App, plane: Plane, i: u64) needs { Sys, sbox.Data } {
+    if i < JOBS { run_jobs(app); return }
+    if i < JOBS + FEEDS { run_feeds(app); return }
+    if i < JOBS + FEEDS + VIEWS { if plane.local is .Some(fd) { view_worker(app, fd, .None) }; return }
+    if plane.lan is .Some(fd) { view_worker(app, fd, plane.identity) }
+}

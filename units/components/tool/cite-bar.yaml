@@ -1,0 +1,29 @@
+component: cite-bar
+group: Tool
+doc: What was cited so far. Each new one gets a number, and all of them are in the clipboard, so a prompt can say "move [1] behind [2]".
+width: 420px
+props:
+  items: {type: list, required: true, doc: "Each one is {title}."}
+emits:
+  copy: Copies all of them again.
+  clear: Starts again at 1.
+on:
+  copy: emit copy
+  clear: emit clear
+template: |
+  <div class="cites {len(items) ? '' : 'none'}">
+    <span :if="len(items) == 0" class="hint">Cite puts a reference in the clipboard</span>
+    <span :for="c, i in items" :key="i" class="cite" title={c.title}><b>[{i + 1}]</b> {c.title}</span>
+    <button :if="len(items)" type="button" title="Copy all of them again" @click="copy"><i class="ph ph-copy"/></button>
+    <button :if="len(items)" type="button" title="Start again" @click="clear"><i class="ph ph-x"/></button>
+  </div>
+css: |
+  .cites { display: flex; align-items: center; gap: 6px; max-width: 46vw; overflow-x: auto; font-size: 12px; }
+  .hint { color: var(--gray-dim); white-space: nowrap; }
+  .cite { white-space: nowrap; padding: 2px 8px; border-radius: 999px; background: var(--accent-tint); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+  b { color: var(--accent); }
+  button { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 4px; border-radius: 5px; font-size: 14px; }
+  button:hover { color: var(--text); background: var(--panel-2); }
+states:
+  - {name: None, props: {items: []}}
+  - {name: Two, props: {items: [{title: state-dot · Ready}, {title: sandboxes.state}]}}

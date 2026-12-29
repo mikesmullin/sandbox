@@ -1,0 +1,5 @@
+Package {
+    name: "vein"
+    caps: []
+    deps: [Dep { name: "yaml", source: .Blood }]
+}

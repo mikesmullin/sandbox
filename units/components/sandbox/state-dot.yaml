@@ -1,0 +1,29 @@
+component: state-dot
+group: Sandboxes
+doc: The state of a sandbox as a colour and a word.
+width: 160px
+props:
+  state: {type: enum, options: [creating, cloning, starting, ready, stopped, error], required: true}
+  past: {type: bool, doc: "It was so once, so nothing moves."}
+derive:
+  tone: "state == 'ready' ? 'ok' : state == 'error' ? 'bad' : state == 'stopped' ? 'off' : 'busy'"
+template: |
+  <span class="dot is-{tone} {past ? 'is-past' : ''}"><i/>{state}</span>
+css: |
+  .dot { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .dot i { width: 8px; height: 8px; border-radius: 50%; background: var(--gray-dim); flex: 0 0 auto; }
+  .is-ok i { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
+  .is-bad i { background: var(--err); }
+  .is-bad { color: var(--pastel-red); }
+  .is-busy i { background: var(--warn); animation: beat 1.1s ease-in-out infinite; }
+  .is-past i { animation: none; background: var(--gray-dim); box-shadow: none; }
+  .is-off i { background: transparent; border: 1.5px solid var(--gray-dim); }
+  @keyframes beat { 50% { opacity: .35; } }
+states:
+  - {name: Ready, props: {state: ready}}
+  - {name: Creating, props: {state: creating}}
+  - {name: Cloning, props: {state: cloning}}
+  - {name: Starting, props: {state: starting}}
+  - {name: Stopped, props: {state: stopped}}
+  - {name: Error, props: {state: error}}
+  - {name: Past, props: {state: starting, past: true}}

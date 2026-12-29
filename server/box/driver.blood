@@ -1,0 +1,204 @@
+namespace sbox.box
+
+const HEALTH_MS: u64 = 1000
+
+@derive(Copy, Eq)
+pub enum Surface { Gui, Exec }
+
+pub struct Refusal { res: Response }
+pub enum Upstream { Broken(str), Late(str) }
+
+struct Session { port: u16, daemon: str, token: str, sid: str, deadline: u64, budget: u64 }
+
+fn Surface.daemon(s: Surface) -> str { if s == .Gui { "spacesd" } else { "execd" } }
+
+fn ms_setting(s: Settings, name: str, fallback: u64) -> u64 {
+    let n: Option<u64> = try std.text.parse_u64(s.var(name) ?? "0")
+    let v = n ?? 0
+    if v == 0 { fallback } else { v }
+}
+
+fn driver_ms(app: App) -> u64 { ms_setting(app.settings, "MCP_DRIVER_TIMEOUT_MS", 30_000) }
+pub fn create_ms(app: App) -> u64 { ms_setting(app.settings, "SBOX_CREATE_TIMEOUT_MS", 150_000) }
+
+fn refusal(status: u64, code: str, message: str, details: Option<std.json.Value>) -> Refusal { Refusal { res: deny_with(status, code, message, details) } }
+
+fn gate(app: App, id: str, s: Surface) -> Record needs { Sys } fails { Refusal } {
+    let .Some(r) = record_of(app, id) else { fail refusal(404, "not_found", "No such sandbox: $id", .None) }
+    let base: Vec<(str, std.json.Value)> = [("sandboxId", js(id)), ("state", js(r.state))]
+    if r.state != "ready" || main_port(r) == 0 { fail refusal(409, "sandbox_not_ready", "Sandbox $id is not ready (state: ${r.state})", .Some(jo(base))) }
+    if s == .Gui && !r.kind.has_desktop() {
+        let kind = r.kind.name()
+        fail refusal(409, "not_applicable", "Sandbox $id is a '$kind' sandbox and has no GUI plane (no desktop, no spacesd)", .Some(jo([("sandboxId", js(id)), ("kind", js(kind)), ("guiUnavailable", jb(true))])))
+    }
+    if s == .Exec && r.exec_port == 0 {
+        base.push(("execUnavailable", jb(true)))
+        fail refusal(409, "sandbox_not_ready", "Sandbox $id has no exec surface (pre-execd record or execd-disabled image)", .Some(jo(base)))
+    }
+    if !probe(main_port(r), r.kind, HEALTH_MS) {
+        base.push(("healthOk", jb(false)))
+        fail refusal(409, "sandbox_not_ready", "Sandbox $id is recorded ready but /health is not serving; poll GET detail for reconciled state", .Some(jo(base)))
+    }
+    r
+}
+
+fn parse_sse(text: str) -> Option<std.json.Value> {
+    let found: Option<std.json.Value> = .None
+    for line in std.text.lines(text) {
+        if !line.starts_with("data:") { continue }
+        let v: Option<std.json.Value> = try std.json.Value.parse(line[5..].trim())
+        if v is .Some(x) { found = .Some(x.clone()) }
+    }
+    found
+}
+
+fn is_valid_reply(m: std.json.Value) -> bool {
+    if (field_str(m, "jsonrpc") ?? "") != "2.0" { return false }
+    match present(m, "error") {
+        .None => m.get_view("result") is .Some(_)
+        .Some(e) => (match e.get_view("code") { .Some(c) => c.is_number(), .None => false }) && field_str(e, "message") is .Some(_)
+    }
+}
+
+fn post_rpc(mut s: Session, message: std.json.Value) -> Option<std.json.Value> needs { Sys } fails { Upstream } {
+    let now = std.sys.Clock.now()
+    let late = "MCP call exceeded ${s.budget}ms"
+    if now >= s.deadline { fail Upstream.Late(late) }
+    let headers: Vec<(str, str)> = [("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("authorization", "Bearer ${s.token}")]
+    if !s.sid.is_empty() { headers.push(("mcp-session-id", s.sid.clone())) }
+    let left = (s.deadline - now) / 1_000_000 + 1
+    let res = exchange("127.0.0.1", s.port, "POST", "/mcp", headers, message.encode(), left) catch {
+        e => { if e.kind is .TimedOut { fail Upstream.Late(late) }; fail Upstream.Broken("${s.daemon} unreachable: ${first_line("$e")}") }
+    }
+    if res.status == 401 { fail Upstream.Broken("${s.daemon} rejected the driver token (401) — token/secret mismatch; recreate the sandbox") }
+    if !res.ok() { fail Upstream.Broken("${s.daemon} HTTP ${res.status}") }
+    if res.header("mcp-session-id") is .Some(sid) { s.sid = sid.clone() }
+    let text = res.text()
+    if text.trim().is_empty() { return .None }
+    let direct: Option<std.json.Value> = try std.json.Value.parse(text)
+    let parsed = if direct is .None { parse_sse(text) } else { direct }
+    let bad = "${s.daemon} returned an unparseable MCP response"
+    let .Some(got) = parsed else { fail Upstream.Broken(bad) }
+    if !is_valid_reply(got) { fail Upstream.Broken(bad) }
+    if present(message, "id") is .Some(sent) {
+        let back = copy_of(got, "id").encode()
+        if back != sent.encode() { fail Upstream.Broken("MCP response id mismatch (sent ${sent.encode()}, got $back)") }
+    }
+    .Some(got)
+}
+
+fn handshake(mut s: Session) needs { Sys } fails { Upstream } {
+    let init = post_rpc(mut s, jo([
+        ("jsonrpc", js("2.0")), ("id", jn(1)), ("method", js("initialize")),
+        ("params", jo([("protocolVersion", js("2025-03-26")), ("capabilities", jo([])), ("clientInfo", jo([("name", js("sandbox2-mcp-driver")), ("version", js("1"))]))])),
+    ]))?
+    if init is .Some(m) { if present(m, "error") is .Some(e) { fail Upstream.Broken("${s.daemon} rejected initialize: ${field_str(e, "message") ?? "unknown"}") } }
+    if !s.sid.is_empty() { let _ = post_rpc(mut s, jo([("jsonrpc", js("2.0")), ("method", js("notifications/initialized"))]))? }
+}
+
+fn pass(app: App, r: Record, message: std.json.Value, greet: bool, at: Surface) -> Option<std.json.Value> needs { Sys } fails { Upstream } {
+    let budget = driver_ms(app)
+    let s = Session { port: if at == .Gui { r.mcp_port } else { r.exec_port }, daemon: at.daemon(), token: container_token(app, r.id), sid: "", deadline: after_ms(budget), budget }
+    if greet { handshake(mut s)? }
+    post_rpc(mut s, message)?
+}
+
+fn operate(app: App, r: Record, method: str, params: std.json.Value, at: Surface) -> std.json.Value needs { Sys } fails { Upstream } {
+    pass(app, r, jo([("jsonrpc", js("2.0")), ("id", jn(2)), ("method", js(method)), ("params", params.clone())]), true, at)? ?? .Null
+}
+
+fn upstream_failure(e: Upstream, r: Record, method: str) -> Response {
+    let details = Option.Some(jo([("sandboxId", js(r.id)), ("state", js(r.state)), ("method", js(method))]))
+    match e {
+        .Late(m) => deny_with(504, "upstream_timeout", "$m (the tool may still have executed; outcome unknown)", details)
+        .Broken(m) => deny_with(502, "upstream_error", m, details)
+    }
+}
+
+fn rejected(e: std.json.Value, key: str, value: str) -> Response {
+    let rpc: Vec<(str, std.json.Value)> = [("code", copy_of(e, "code")), ("message", copy_of(e, "message"))]
+    if e.get_view("data") is .Some(d) { rpc.push(("data", d.to_owned())) }
+    deny_with(400, "upstream_rejected", field_str(e, "message") ?? "upstream rejected the call", .Some(jo([("jsonrpc", jo(rpc)), (key.clone(), js(value))])))
+}
+
+fn outcome(m: std.json.Value, key: str, value: str) -> Response {
+    if present(m, "error") is .Some(e) { return rejected(e, key, value) }
+    okay(jo([("ok", jb(true)), ("result", copy_of(m, "result"))]))
+}
+
+fn tools_list(app: App, r: Record, at: Surface) -> Response needs { Sys } {
+    let m = operate(app, r, "tools/list", jo([]), at) catch { e => return upstream_failure(e, r, "tools/list") }
+    if present(m, "error") is .Some(e) { return upstream_failure(.Broken("${at.daemon()} rejected tools/list: ${field_str(e, "message") ?? "unknown"}"), r, "tools/list") }
+    let tools = if dig(m, "result", "tools") is .Some(t) { t.to_owned() } else { ja([]) }
+    okay(jo([("ok", jb(true)), ("tools", tools)]))
+}
+
+fn driver_body(req: Request) -> std.json.Value fails { Refusal } {
+    if req.body.len() > MAX_BODY { fail refusal(413, "body_too_large", "Request body exceeds $MAX_BODY bytes", .None) }
+    if req.body.is_empty() { return jo([]) }
+    let v = std.json.Value.parse_bytes(req.body) catch { _ => fail refusal(400, "invalid_json", "Request body must be valid JSON", .None) }
+    if !v.is_object() { fail refusal(400, "invalid_body", "Request body must be a JSON object", .None) }
+    v
+}
+
+fn known_only(body: std.json.Value, allowed: Vec<str>) fails { Refusal } {
+    let extra = extras(body, allowed)
+    if !extra.is_empty() { fail refusal(400, "unknown_field", "Unknown field(s): ${std.text.join(extra, ", ")}", .Some(jo([("fields", strs(extra))]))) }
+}
+
+fn invalid_fields(errors: Vec<str>) -> Refusal { refusal(400, "invalid_field", "Invalid request body", .Some(jo([("errors", strs(errors))]))) }
+
+fn tool_call(app: App, req: Request, r: Record, name: str, at: Surface) -> Response needs { Sys } fails { Refusal } {
+    let b: [u8] = name
+    if b.is_empty() || b.len() > 128 || !b.all({ c => std.text.is_ascii_alnum(c) || c == '.' || c == '_' || c == '-' }) {
+        fail refusal(400, "invalid_field", "Invalid request path", .Some(jo([("errors", strs(["tool name must match /^[A-Za-z0-9._-]{1,128}$/ (use /mcp/rpc for exotic names)"]))])))
+    }
+    let body = driver_body(req)?
+    known_only(body, ["arguments"])?
+    let arguments = if present(body, "arguments") is .Some(a) { a.to_owned() } else { jo([]) }
+    if !arguments.is_object() { fail invalid_fields(["arguments must be a JSON object"]) }
+    let m = operate(app, r, "tools/call", jo([("name", js(name)), ("arguments", arguments)]), at) catch { e => return upstream_failure(e, r, "tools/call") }
+    outcome(m, "tool", name)
+}
+
+fn rpc_call(app: App, req: Request, r: Record, at: Surface) -> Response needs { Sys } fails { Refusal } {
+    let body = driver_body(req)?
+    known_only(body, ["jsonrpc", "method", "params", "id"])?
+    let errors: Vec<str> = []
+    if body.get_view("jsonrpc") is .Some(v) { if (v.as_str() ?? "") != "2.0" { errors.push("jsonrpc must be \"2.0\" when present") } }
+    let method = field_str(body, "method") ?? ""
+    if method.is_empty() || method.len() > 200 || has_space(method) { errors.push("method must be a non-empty string (no whitespace, ≤200 chars)") }
+    if present(body, "params") is .Some(p) { if !p.is_object() { errors.push("params must be a JSON object when present") } }
+    if present(body, "id") is .Some(i) { if !i.is_number() && !i.is_str() { errors.push("id must be a number, string, or null (null / omitted-on-notifications/* = JSON-RPC notification)") } }
+    if !errors.is_empty() { fail invalid_fields(errors) }
+    let null_id = match body.get_view("id") { .Some(i) => i.is_null(), .None => false }
+    let quiet = null_id || method.starts_with("notifications/")
+    let pairs: Vec<(str, std.json.Value)> = [("jsonrpc", js("2.0"))]
+    if !quiet { pairs.push(("id", if present(body, "id") is .Some(i) { i.to_owned() } else { jn(1) })) }
+    pairs.push(("method", js(method)))
+    if present(body, "params") is .Some(p) { pairs.push(("params", p.to_owned())) }
+    let greet = method != "initialize" && method != "notifications/initialized"
+    let got = pass(app, r, jo(pairs), greet, at) catch { e => return upstream_failure(e, r, method) }
+    if quiet {
+        if got is .Some(_) { return upstream_failure(.Broken("${at.daemon()} answered a notification with a response body"), r, method) }
+        return reply(202, jo([("ok", jb(true))]))
+    }
+    outcome(got ?? .Null, "method", method)
+}
+
+pub fn call_gui_tool(app: App, r: Record, name: str, arguments: std.json.Value) -> std.json.Value needs { Sys } fails { Fault } { call_guest(app, r, name, arguments, .Gui)? }
+
+pub fn call_guest(app: App, r: Record, name: str, arguments: std.json.Value, at: Surface) -> std.json.Value needs { Sys } fails { Fault } {
+    let m = operate(app, r, "tools/call", jo([("name", js(name)), ("arguments", arguments.clone())]), at) catch {
+        e => match e {
+            .Late(w) => fail Fault { why: if at == .Gui { w.clone() } else { "$w (the tool may still have executed; outcome unknown)" } }
+            .Broken(w) => fail Fault { why: w.clone() }
+        }
+    }
+    if present(m, "error") is .Some(e) { fail Fault { why: "${at.daemon()} rejected $name: ${field_str(e, "message") ?? "unknown"}" } }
+    copy_of(m, "result")
+}
+
+fn guest_list(app: App, id: str, at: Surface) -> Response needs { Sys } { tools_list(app, gate(app, id, at) catch { e => return e.res.clone() }, at) }
+fn guest_call(app: App, req: Request, name: str, at: Surface) -> Response needs { Sys } { tool_call(app, req, gate(app, req.hole("id"), at) catch { e => return e.res.clone() }, name, at) catch { e => e.res.clone() } }
+fn guest_rpc(app: App, req: Request, at: Surface) -> Response needs { Sys } { rpc_call(app, req, gate(app, req.hole("id"), at) catch { e => return e.res.clone() }, at) catch { e => e.res.clone() } }

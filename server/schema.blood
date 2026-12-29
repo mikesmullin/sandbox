@@ -1,0 +1,283 @@
+namespace sbox
+
+pub struct Column { pub name: str, pub sql: str, pub ty: str, pub not_null: bool, pub pk: bool }
+pub struct Index { pub name: str, pub columns: Vec<str>, pub unique: bool, pub when: str = "" }
+pub struct Table { pub name: str, pub file: str, pub unit: vein.Val, pub columns: Vec<Column>, pub indexes: Vec<Index>, pub issues: Vec<vein.Issue>,
+    pub rules: Vec<str> = [],
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Drift {
+    pub table: str,
+    pub what: str,
+    pub sql: str,
+    pub safe: bool,
+}
+
+pub fn quote(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }
+pub fn quote_text(s: str) -> str { "'${s.replace("'", "''")}'" }
+
+priv fn literal(h: vein.Heap, v: vein.Val) -> str {
+    match v {
+        .Null => "NULL",
+        .Bool(b) => if b { "1" } else { "0" },
+        .Str { .. } => quote_text(h.text_of(v)),
+        .Num(_) => h.json_str(v),
+        _ => quote_text(h.json_str(v)),
+    }
+}
+
+priv fn is_name(s: str) -> bool {
+    let b: [u8] = s
+    b.len() > 0 && !(b[0] >= '0' && b[0] <= '9') && b.all({ c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' })
+}
+
+priv fn bad(at: str, why: str) -> vein.Issue { vein.Issue { level: .Error, at: at.clone(), why: why.clone() } }
+
+pub fn read_table(h: vein.Heap, unit: vein.Val, file: str) -> Table {
+    let t = Table { name: h.field_str(unit, "table"), file: file.clone(), unit, columns: [], indexes: [], issues: [] }
+    if !is_name(t.name) { t.issues.push(bad("table", "a name has lower case letters, digits and `_`")) }
+    if h.field_str(unit, "doc").is_empty() { t.issues.push(vein.Issue { level: .Warning, at: "doc", why: "say what one row is" }) }
+    let columns = h.field(unit, "columns")
+    for i in 0..columns.len() {
+        let name = h.text_of(h.key_at(columns, i))
+        let c = h.val_at(columns, i)
+        let ty = h.field_str(c, "type")
+        let sql_ty = match ty { "text" | "json" | "time" => "TEXT", "int" | "bool" => "INTEGER", "real" => "REAL", "blob" => "BLOB", _ => "" }
+        if !is_name(name) { t.issues.push(bad("columns.$name", "a name has lower case letters, digits and `_`")) }
+        if sql_ty.is_empty() { t.issues.push(bad("columns.$name", "`$ty` is no type: use text, int, real, bool, time, json or blob")); continue }
+        let pk = h.truthy(h.field(c, "pk"))
+        let not_null = h.truthy(h.field(c, "not_null"))
+        let line = "${quote(name)} $sql_ty"
+        if pk { line.push(if h.truthy(h.field(c, "auto")) { " PRIMARY KEY AUTOINCREMENT" } else { " PRIMARY KEY" }) }
+        if not_null || (pk && sql_ty != "INTEGER") { line.push(" NOT NULL") }
+        if h.truthy(h.field(c, "unique")) { line.push(" UNIQUE") }
+        if h.truthy(h.field(c, "nocase")) { line.push(" COLLATE NOCASE") }
+        if h.has(c, "default") { line.push(" DEFAULT ${literal(h, h.field(c, "default"))}") }
+        let options = h.field(c, "options")
+        if options.len() > 0 {
+            let all: Vec<str> = []
+            for k in 0..options.len() { all.push(literal(h, h.at(options, k))) }
+            line.push(" CHECK (${quote(name)} IN (${std.text.join(all, ", ")}))")
+        } else if ty == "bool" { line.push(" CHECK (${quote(name)} IN (0, 1))") }
+        else if ty == "json" { line.push(" CHECK (${quote(name)} IS NULL OR json_valid(${quote(name)}))") }
+        if h.has(c, "check") { line.push(" CHECK (${h.field_str(c, "check")})") }
+        let to = h.field_str(c, "ref")
+        if !to.is_empty() {
+            let parts = to.split(".")
+            if parts.len() != 2 { t.issues.push(bad("columns.$name", "`ref` is `table.column`")); continue }
+            line.push(" REFERENCES ${quote(parts[0])} (${quote(parts[1])})")
+            match h.field_str(c, "on_delete") {
+                "" => {},
+                "cascade" => line.push(" ON DELETE CASCADE"),
+                "null" => line.push(" ON DELETE SET NULL"),
+                "refuse" => line.push(" ON DELETE RESTRICT"),
+                other => t.issues.push(bad("columns.$name", "`on_delete` is cascade, null or refuse, not `$other`")),
+            }
+        }
+        if h.field_str(c, "doc").is_empty() { t.issues.push(vein.Issue { level: .Warning, at: "columns.$name", why: "has no `doc`" }) }
+        t.columns.push(Column { name, sql: line, ty: sql_ty.clone(), not_null: not_null || pk, pk })
+    }
+    let key = h.field(unit, "key")
+    if key.len() > 0 { t.rules.push("PRIMARY KEY (${together(h, key, "key", mut t)})") }
+    if !t.columns.any({ c => c.pk }) && key.len() == 0 { t.issues.push(bad("columns", "a table needs a `pk`, or a `key` of many columns")) }
+    if t.columns.any({ c => c.pk }) && key.len() > 0 { t.issues.push(bad("key", "a table has a `pk` or a `key`, and not both")) }
+    let sets = h.field(unit, "unique")
+    for i in 0..sets.len() { let line = "UNIQUE (${together(h, h.at(sets, i), "unique", mut t)})"; t.rules.push(line) }
+    let checks = h.field(unit, "checks")
+    for i in 0..checks.len() { t.rules.push("CHECK (${h.text_of(h.at(checks, i))})") }
+    let indexes = h.field(unit, "indexes")
+    for i in 0..indexes.len() {
+        let name = h.text_of(h.key_at(indexes, i))
+        let x = h.val_at(indexes, i)
+        let list = if x is .List { .. } { x } else { h.field(x, "on") }
+        let columns: Vec<str> = []
+        for k in 0..list.len() {
+            let c = h.text_of(h.at(list, k))
+            if !t.columns.any({ y => y.name == c.replace(" desc", "") }) { t.issues.push(bad("indexes.$name", "there is no column `$c`")) }
+            columns.push(c)
+        }
+        t.indexes.push(Index { name, columns, unique: h.truthy(h.field(x, "unique")), when: h.field_str(x, "where") })
+    }
+    t
+}
+
+priv fn together(h: vein.Heap, list: vein.Val, at: str, mut t: Table) -> str {
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        let c = h.text_of(h.at(list, i))
+        if !t.columns.any({ x => x.name == c }) { t.issues.push(bad(at, "there is no column `$c`")) }
+        out.push(quote(c))
+    }
+    std.text.join(out, ", ")
+}
+
+pub fn check_refs(h: vein.Heap, mut tables: Vec<Table>) {
+    for i in 0..tables.len() {
+        let columns = h.field(tables[i].unit, "columns")
+        for k in 0..columns.len() {
+            let to = h.field_str(h.val_at(columns, k), "ref")
+            if to.is_empty() { continue }
+            if !tables.any({ t => t.columns.any({ c => "${t.name}.${c.name}" == to }) }) {
+                tables[i].issues.push(vein.Issue { level: .Error, at: "columns.${h.text_of(h.key_at(columns, k))}", why: "`ref: $to` is no column of a table unit" })
+            }
+        }
+    }
+}
+
+pub fn Table.ddl(t: Table) -> str {
+    let all = [c.sql.clone() for c in t.columns]
+    for r in t.rules { all.push(r.clone()) }
+    let lines = std.text.join(all, ",\n  ")
+    "CREATE TABLE ${quote(t.name)} (\n  $lines\n) STRICT"
+}
+
+pub fn Table.index_ddl(t: Table, x: Index) -> str {
+    let columns = std.text.join([if c.ends_with(" desc") { "${quote(c.replace(" desc", ""))} DESC" } else { quote(c) } for c in x.columns], ", ")
+    "CREATE ${if x.unique { "UNIQUE " } else { "" }}INDEX ${quote(x.name)} ON ${quote(t.name)} ($columns)${if x.when.is_empty() { "" } else { " WHERE ${x.when}" }}"
+}
+
+pub fn rows_of(s: str, params: [bsqlite.OwnedVal]) -> Rows needs { Data } fails { DbError } {
+    let own = [p.clone() for p in params]
+    Data.read(s, own)?
+}
+
+pub fn cell(v: bsqlite.OwnedVal) -> str {
+    match v { .Text(b) => std.text.from_utf8_lossy(b), .Int(i) => "$i", .Real(r) => "$r", _ => "" }
+}
+
+priv fn squeezed(s: str) -> str {
+    let out = ""
+    for w in s.replace("\n", " ").split(" ") { if !w.is_empty() { if !out.is_empty() { out.push(" ") }; out.push(w) } }
+    out.replace("( ", "(").replace(" )", ")")
+}
+
+priv fn in_db(live: Rows, kind: str, name: str) -> bool { live.items.any({ r => cell(r[0]) == kind && cell(r[1]) == name }) }
+
+pub fn drift(tables: Vec<Table>) -> Vec<Drift> needs { Data } fails { DbError } {
+    let out: Vec<Drift> = []
+    let live = rows_of("SELECT type, name, tbl_name, coalesce(sql, '') FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'", [])?
+    for t in tables {
+        if t.issues.any({ i => i.level == .Error }) { continue }
+        if !in_db(live, "table", t.name) {
+            out.push(Drift { table: t.name.clone(), what: "the table is missing", sql: t.ddl(), safe: true })
+        } else {
+            let there = rows_of("PRAGMA table_info(${quote(t.name)})", [])?
+            for c in t.columns {
+                if there.items.any({ r => cell(r[1]) == c.name }) { continue }
+                let easy = !c.pk && !c.sql.contains(" UNIQUE") && (!c.not_null || c.sql.contains(" DEFAULT "))
+                out.push(Drift { table: t.name.clone(), what: "the column `${c.name}` is missing", sql: "ALTER TABLE ${quote(t.name)} ADD COLUMN ${c.sql}", safe: easy })
+            }
+            for r in there.items {
+                let name = cell(r[1])
+                if !t.columns.any({ c => c.name == name }) {
+                    out.push(Drift { table: t.name.clone(), what: "the column `$name` is in the database and not in the unit", sql: "ALTER TABLE ${quote(t.name)} DROP COLUMN ${quote(name)}", safe: false })
+                }
+            }
+            let made = live.items.find({ r => cell(r[0]) == "table" && cell(r[1]) == t.name })
+            if made is .Some(r) {
+                let was = squeezed(cell(r[3]))
+                for c in t.columns {
+                    if there.items.any({ r => cell(r[1]) == c.name }) && !was.contains(squeezed(c.sql)) { out.push(Drift { table: t.name.clone(), what: "the column `${c.name}` has other rules in the database", sql: "-- SQLite changes the rules of a column only in a new table:\n${t.ddl().replace("CREATE TABLE ${quote(t.name)}", "CREATE TABLE ${quote("new_${t.name}")}")};", safe: false }) }
+                }
+                for rule in t.rules { if !was.contains(squeezed(rule)) { out.push(Drift { table: t.name.clone(), what: "the rule `$rule` is not in the database", sql: "-- SQLite changes the rules of a table only in a new table:\n${t.ddl().replace("CREATE TABLE ${quote(t.name)}", "CREATE TABLE ${quote("new_${t.name}")}")};", safe: false }) } }
+            }
+        }
+        for x in t.indexes {
+            if !in_db(live, "index", x.name) { out.push(Drift { table: t.name.clone(), what: "the index `${x.name}` is missing", sql: t.index_ddl(x), safe: !x.unique || !in_db(live, "table", t.name) }) }
+        }
+    }
+    for r in live.items {
+        let (kind, name, of) = (cell(r[0]), cell(r[1]), cell(r[2]))
+        if kind == "table" && !tables.any({ t => t.name == name }) { out.push(Drift { table: name.clone(), what: "no unit defines this table", sql: "DROP TABLE ${quote(name)}", safe: false }) }
+        if kind == "index" && tables.any({ t => t.name == of && !t.indexes.any({ x => x.name == name }) }) { out.push(Drift { table: of, what: "no unit defines the index `$name`", sql: "DROP INDEX ${quote(name)}", safe: false }) }
+    }
+    out
+}
+
+pub fn migrate(h: vein.Heap, tables: Vec<Table>) -> Vec<str> needs { Data } fails { DbError } {
+    let done: Vec<str> = []
+    let fresh: Vec<str> = []
+    for d in drift(tables)? {
+        if !d.safe { continue }
+        let _ = Data.write([Step { sql: d.sql.clone() }])?
+        if d.what == "the table is missing" { fresh.push(d.table.clone()) }
+        done.push("${d.table}: ${d.what}")
+    }
+    for t in in_order(h, tables) {
+        if !fresh.contains(tables[t].name) { continue }
+        let seed = h.field(tables[t].unit, "seed")
+        for i in 0..seed.len() {
+            let row = h.at(seed, i)
+            let (names, marks): (Vec<str>, Vec<str>) = ([], [])
+            let params: Vec<bsqlite.OwnedVal> = []
+            for k in 0..row.len() { names.push(quote(h.text_of(h.key_at(row, k)))); marks.push("?"); params.push(to_sql(h, h.val_at(row, k))) }
+            let _ = Data.write([Step { sql: "INSERT INTO ${quote(tables[t].name)} (${std.text.join(names, ", ")}) VALUES (${std.text.join(marks, ", ")})", params }])?
+        }
+    }
+    done
+}
+
+pub fn level(h: vein.Heap, tables: Vec<Table>, name: str, deep: u64 = 0) -> u64 {
+    let .Some(t) = tables.find({ x => x.name == name }) else { return 0 }
+    let out: u64 = 0
+    let columns = h.field(t.unit, "columns")
+    for k in 0..columns.len() {
+        let to = h.field_str(h.val_at(columns, k), "ref").split(".")[0].clone()
+        if !to.is_empty() && to != name && deep < 20 { out = std.num.max(out, level(h, tables, to, deep + 1) + 1) }
+    }
+    out
+}
+
+priv fn in_order(h: vein.Heap, tables: Vec<Table>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..tables.len() {
+        for i in 0..tables.len() {
+            if out.contains(i) { continue }
+            let ready = true
+            let columns = h.field(tables[i].unit, "columns")
+            for k in 0..columns.len() {
+                let to = h.field_str(h.val_at(columns, k), "ref").split(".")[0].clone()
+                if !to.is_empty() && to != tables[i].name && !out.any({ o => tables[o].name == to }) { ready = false }
+            }
+            if ready { out.push(i) }
+        }
+    }
+    out
+}
+
+pub fn to_sql(h: vein.Heap, v: vein.Val) -> bsqlite.OwnedVal {
+    match v {
+        .Null => bsqlite.OwnedVal.Null,
+        .Bool(b) => bsqlite.OwnedVal.Int(if b { 1 } else { 0 }),
+        .Num(n) => if std.f64.floor(n) == n && n > -9.0e15 && n < 9.0e15 { bsqlite.OwnedVal.Int(n.to_i64()) } else { bsqlite.OwnedVal.Real(n) },
+        .Str { .. } => bsqlite.OwnedVal.text(h.text_of(v)),
+        _ => bsqlite.OwnedVal.text(h.json_str(v)),
+    }
+}
+
+pub fn from_sql(mut h: vein.Heap, v: bsqlite.OwnedVal) -> vein.Val {
+    match v {
+        .Null => vein.Val.Null,
+        .Int(i) => vein.Val.Num(i.to_f64()),
+        .Real(r) => vein.Val.Num(r),
+        .Text(b) => h.str(std.text.from_utf8_lossy(b)),
+        .Blob(b) => h.str("<${b.len()} bytes>"),
+    }
+}
+
+priv fn cast(mut h: vein.Heap, v: vein.Val, to: str) -> vein.Val {
+    if v is .Null { return v }
+    match to { "bool" => vein.Val.Bool(h.truthy(v)), "json" => { let raw = h.raw(v).to_vec(); (try h.parse(raw)).ok() ?? v }, _ => v }
+}
+
+pub fn from_rows(mut h: vein.Heap, rows: Rows, casts: Vec<(str, str)>) -> vein.Val {
+    let keys = [h.str(c) for c in rows.columns]
+    let items: Vec<vein.Val> = []
+    for r in rows.items {
+        let row: Vec<vein.Val> = []
+        for i in 0..r.len() { row.push(keys[i]); row.push(cast(mut h, from_sql(mut h, r[i]), match casts.find({ c => c.0 == rows.columns[i] }) { .Some(c) => c.1.clone(), .None => "" })) }
+        items.push(h.obj(row))
+    }
+    h.list(items)
+}

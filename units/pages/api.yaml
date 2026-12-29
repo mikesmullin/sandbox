@@ -1,0 +1,161 @@
+page: api
+doc: Every route of the API units. What is shown here is what the engine runs.
+live: [comments]
+state:
+  sel: null
+  find: ""
+  tab: Contract
+  list: {}
+  form: {}
+  answer: {}
+  cites: []
+  comments: {}
+  sent: {}
+  source: {}
+  saved: {}
+derive:
+  routes: "list.data.routes ?? []"
+  apis: "uniq(map(routes, r => r.api))"
+  units: "filter($units, u => u.api)"
+  shown: "filter(routes, r => find == '' || contains(lower(r.id + ' ' + r.path + ' ' + r.method + ' ' + r.doc), lower(find)))"
+  cur: "sel ? find(routes, r => r.id == sel) : null"
+  given: "cur ? filter(cur.in, i => form[i.name] != null && form[i.name] != '') : []"
+  address: "cur ? join(map(split(cur.path, '/'), p => starts(p, '{') ? str(form[slice(p, 1, len(p) - 1)] ?? p) : p), '/') + (some(given, i => i.at == 'query') ? '?' + join(map(filter(given, i => i.at == 'query'), i => i.name + '=' + form[i.name]), '&') : '') : ''"
+  body: "filter(given, i => i.at == 'body')"
+  args: "merge({}, form)"
+  shape: "cur ? (type(cur.out) == 'list' ? cur.out[0] : cur.out) : null"
+  fields: "type(shape) == 'str' ? list.data.tables[shape] : shape"
+  notes: "cur ? filter(comments.data ?? [], c => c.file == cur.file) : []"
+on:
+  load: |
+    call studio_routes -> list
+    call studio_comments -> comments
+  live: "when event.topic != 'data': call studio_comments -> comments"
+  find: set find = event.value
+  pick(id): |
+    set sel = id
+    set form = {}
+    set answer = {}
+    when tab == 'Source': call studio_source {file: cur.file} -> source
+  tab: |
+    set tab = event.value
+    when tab == 'Source' && cur: call studio_source {file: cur.file} -> source
+  change: "set form = put(form, event.name, event.value)"
+  send: call (cur.id) args -> answer
+  copy: copy event.text
+  cite: |
+    set cites = cites + [{title: cur.method + ' ' + cur.path, text: 'route `' + cur.method + ' ' + cur.path + '` (' + cur.id + ') in ' + cur.file + ', routes.' + cur.name + '\n    where:    /api\n    in:       ' + join(map(cur.in, i => i.name + (i.required ? '*' : '') + ': ' + i.type), ', ') + '\n    errors:   ' + join(map(cur.errors, e => e.status + ' ' + e.code), ', ') + (answer.status ? '\n    last try: ' + answer.status + ' ' + slice(json(answer.data), 0, 300) : '')}]
+    copy join(map(range(len(cites)), i => '[' + (i + 1) + '] ' + cites[i].text), '\n\n')
+  recopy: "copy join(map(range(len(cites)), i => '[' + (i + 1) + '] ' + cites[i].text), '\n\n')"
+  forget: set cites = []
+  comment: "call studio_comment {file: cur.file, at: event.at, text: event.text} -> sent"
+  close: "call studio_close {id: event.id, file: cur.file} -> sent"
+  sent_done: call studio_comments -> comments
+  save: "call studio_save {file: event.file, text: event.text} -> saved"
+template: |
+  <div class="page">
+    <AppBar page="api" title="{plural(len(routes), 'route')} in {plural(len(apis), 'unit')}">
+      <a class="quiet" href="/openapi.json" target="_blank">OpenAPI</a>
+      <CiteBar items={cites} @copy="recopy" @clear="forget"/>
+    </AppBar>
+    <div class="body">
+      <aside class="left">
+        <input class="find" type="search" placeholder="Find a route" value={find} @input="find"/>
+        <div :for="a in apis" :key={a}>
+          <TreeRow label={a} tone="head"/>
+          <button :for="x in filter(shown, r => r.api == a)" :key="x.id" type="button" class="route {sel == x.id ? 'on' : ''}" title={x.doc} @click="pick(x.id)"><MethodBadge method={x.method}/><span class="{len(x.issues) ? 'bad' : ''}">{replace(replace(x.path, '/api/orchestration', ''), '/api/', '/')}</span></button>
+        </div>
+      </aside>
+      <section class="mid">
+        <div :if="!cur" class="part">
+          <h2>API</h2>
+          <p class="doc">Each route is a few lines of YAML: what goes in, one statement, what comes out, and every error by name. The engine checks the input, runs the statement and gives the same route to HTTP and OpenAPI. A route with a host function hands the work to the server.</p>
+          <p :for="x in routes" :key="x.id" class="line" @click="pick(x.id)"><MethodBadge method={x.method}/><code>{x.path}</code><span>{x.doc}</span></p>
+        </div>
+        <div :else class="part">
+          <div class="who"><h2><MethodBadge method={cur.method}/> {cur.path}</h2><button type="button" class="cite" @click="cite"><i class="ph ph-quotes"/>Cite</button></div>
+          <p class="doc">{cur.doc}</p>
+          <div class="two">
+            <div class="part">
+              <h5>Input</h5>
+              <p :if="len(cur.in) == 0" class="doc">None.</p>
+              <PropField :for="i in cur.in" :key="cur.id + i.name" name={i.name} type={i.type} options={i.options} required={i.required || i.at == 'path'} value={form[i.name]} hint={i.example != null ? 'for example ' + str(i.example) : i.default != null ? str(i.default) : ''} doc="{i.at}{i.min != null ? ', from ' + i.min : ''}{i.max != null ? ' to ' + i.max : ''}{i.doc ? '. ' + i.doc : ''}" @change="change"/>
+              <div class="bar2"><button type="button" class="cite" disabled={answer.loading} @click="send"><i class="ph ph-paper-plane-tilt"/>Send</button><span :if="cur.method != 'GET'" class="where">This changes data.</span></div>
+            </div>
+            <div class="part">
+              <h5>Answer</h5>
+              <p :if="!answer.status" class="doc">Send it to see one.</p>
+              <p :if="answer.status" class="status {answer.ok ? 'ok' : 'no'}">{answer.status} {answer.ok ? 'OK' : answer.data.code ?? answer.data.error.code ?? ''}</p>
+              <CodeBlock :if="answer.status" title={address} text={json(answer.data, 2)} @copy="copy"/>
+              <CodeBlock title="curl" text="curl{cur.method == 'GET' ? '' : ' -X ' + cur.method} 'http://127.0.0.1:3000{address}'{len(body) ? ' -H \'content-type: application/json\' -d \'' + json(merge({}, args)) + '\'' : ''}" @copy="copy"/>
+            </div>
+          </div>
+          <h5 :if="len(cur.errors)">Errors</h5>
+          <table><tr :for="e in cur.errors" :key="e.code"><td class="n">{e.status}</td><td><code>{e.code}</code></td><td>{e.message} <span>{e.fix}</span></td></tr></table>
+        </div>
+      </section>
+      <aside class="right">
+        <div :if="!cur" class="part"><h4>Nothing is selected</h4><p class="doc">Pick a route to see what it does and to try it.</p></div>
+        <div :else class="part">
+          <h4>{cur.id}</h4>
+          <TabBar tabs={['Contract', 'Source', 'Comments']} value={tab} @pick="tab"/>
+          <div :if="tab == 'Contract'" class="part">
+            <IssueList items={cur.issues}/>
+            <h5>Gives {type(cur.out) == 'list' ? 'a list of' : ''} {type(shape) == 'str' ? shape : ''}</h5>
+            <dl><div :for="k in keys(fields)" :key={k}><dt>{k}</dt><dd>{type(fields[k]) == 'obj' ? fields[k].type : fields[k]}</dd></div></dl>
+            <p :if="len(cur.guard)" class="where">only what the guard {join(cur.guard, ' and ')} lets through, see Source</p>
+            <h5 :if="len(cur.check)">Checks</h5>
+            <p :for="c, i in cur.check" :key={i} class="where">{c.if} → {c.error}</p>
+            <CodeBlock :if="cur.sql" title="SQL" text={type(cur.sql) == 'list' ? join(map(cur.sql, s => type(s) == 'obj' ? '-- finds a row, or it is ' + s.error + '\n' + trim(s.must) : trim(s)), ';\n\n') : cur.sql} @copy="copy"/>
+            <CodeBlock :for="k in keys(cur.parts ?? {})" :key={k} title={'SQL of ' + k} text={cur.parts[k]} @copy="copy"/>
+            <p :if="cur.run" class="where">host function {cur.run}</p>
+            <p :if="len(cur.touches)" class="where">tells every page: {join(cur.touches, ', ')}</p>
+          </div>
+          <div :else :if="tab == 'Source'" class="part"><SourceEditor :if="source.data.text" file={cur.file} text={source.data.text} error={saved.ok == false ? saved.data.detail : ''} @save="save"/></div>
+          <div :else class="part"><CommentBox items={notes} at={'routes.' + cur.name} @add="comment" @close="close"/></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+css: |
+  .page { height: 100%; display: flex; flex-direction: column; }
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr) 360px; }
+  .left, .right { background: var(--panel); min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+  .left { border-right: 1px solid var(--border); overflow: auto; }
+  .right { border-left: 1px solid var(--border); overflow: auto; padding: 14px; }
+  .find { width: 100%; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); font-size: 12.5px; flex: 0 0 auto; }
+  .part { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .who { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  h4 { margin: 0; font-size: 15px; word-break: break-word; }
+  h5 { margin: 8px 0 -4px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--gray-dim); }
+  .doc, .where { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .where { font: 11.5px/1.5 var(--mono); color: var(--gray-dim); word-break: break-word; }
+  .cite { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 7px; padding: 6px 12px; background: var(--accent); color: #0b0b14; font-weight: 700; font-size: 12.5px; cursor: pointer; }
+  .quiet { border: 1px solid var(--border); background: transparent; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  .quiet:disabled { opacity: .35; cursor: default; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--panel); flex: 0 0 auto; }
+  .spacer { margin-left: auto; }
+  .bad { margin: 0; color: var(--pastel-red); font-size: 12.5px; }
+  @media (max-width: 1000px) { .body { grid-template-columns: 200px minmax(0, 1fr) 290px; } }
+  .mid { min-width: 0; min-height: 0; overflow: auto; padding: 20px 24px; }
+  h2 { margin: 0; font-size: 18px; display: flex; align-items: center; gap: 10px; word-break: break-word; }
+  .route { display: flex; align-items: center; gap: 8px; width: 100%; height: 27px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; font: 12px var(--mono); text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; }
+  .route:hover { background: var(--panel-2); }
+  .route.on { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+  .line { display: grid; grid-template-columns: 54px minmax(0, 420px) minmax(0, 1fr); gap: 12px; align-items: baseline; margin: 0; padding: 7px 8px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); cursor: pointer; }
+  .line:hover { background: var(--panel); }
+  .line code { color: var(--text); font: 12px var(--mono); overflow-wrap: anywhere; }
+  .two { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(280px, 1.3fr); gap: 28px; align-items: start; }
+  .bar2 { display: flex; align-items: center; gap: 10px; }
+  .status { margin: 0; font: 600 13px var(--mono); }
+  .status.ok { color: var(--pastel-green); }
+  .status.no { color: var(--pastel-red); }
+  table { border-collapse: collapse; font-size: 12.5px; }
+  td { padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td span { color: var(--gray-dim); }
+  td code { font: 12px var(--mono); }
+  .n { color: var(--pastel-red); font: 600 12px/1.6 var(--mono); }
+  dl { margin: 0; display: grid; gap: 4px; font: 12px var(--mono); }
+  dl div { display: grid; grid-template-columns: 1fr auto; }
+  dt { color: var(--muted); }
+  dd { margin: 0; color: var(--gray-dim); }

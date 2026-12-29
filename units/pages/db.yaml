@@ -1,0 +1,211 @@
+page: db
+doc: The schema as the units define it, and the data as SQLite has it.
+live: [data, comments]
+state:
+  view: Diagram
+  tab: Schema
+  sel: null
+  find: ""
+  area: "= $route.query.group ?? 'All'"
+  look: {sort: "", desc: false, offset: 0, find: ""}
+  schema: {}
+  data: {}
+  sql: "SELECT s.id, s.kind, s.state, count(v.mount) AS mounts\nFROM sandboxes s LEFT JOIN volumes v ON v.sandbox_id = s.id\nGROUP BY s.id ORDER BY s.created_at DESC"
+  answer: {}
+  recent: []
+  cites: []
+  comments: {}
+  sent: {}
+  source: {}
+  saved: {}
+derive:
+  tables: "schema.data.tables ?? []"
+  drift: "schema.data.drift ?? []"
+  groups: "uniq(map(tables, t => t.group ?? 'Other'))"
+  in_group: "group(tables, t => t.group ?? 'Other')"
+  areas: "area == 'All' ? groups : [area]"
+  steps: "map(areas, g => sort(uniq(map(in_group[g], t => t.level)), n => n))"
+  lefts: "map(range(len(areas)), i => sum(slice(steps, 0, i), s => len(s) * 380))"
+  cards: "flat(map(range(len(areas)), i => map(range(len(in_group[areas[i]])), k => merge(in_group[areas[i]][k], {x: lefts[i] + 380 * index(steps[i], n => n == in_group[areas[i]][k].level), y: 48 + sum(filter(slice(in_group[areas[i]], 0, k), b => b.level == in_group[areas[i]][k].level), b => 72 + 24 * len(b.columns)), h: 36 + 24 * len(in_group[areas[i]][k].columns)}))))"
+  at: "group(cards, c => c.name)"
+  links: "flat(map(cards, t => map(filter(range(len(t.columns)), k => t.columns[k].ref && at[split(t.columns[k].ref, '.')[0]]), k => {from: t.name, column: t.columns[k].name, to: split(t.columns[k].ref, '.')[0], x: t.x, y: t.y + 47 + 24 * k, end: at[split(t.columns[k].ref, '.')[0]][0]})))"
+  wide: "max(map(cards, c => c.x + 262)) + 40"
+  high: "max(map(cards, c => c.y + c.h)) + 40"
+  cur: "sel ? find(tables, t => t.name == sel.table) : null"
+  col: "cur && sel.column ? find(cur.columns, c => c.name == sel.column) : null"
+  spot: "sel.column ? 'columns.' + sel.column : 'table'"
+  notes: "cur ? filter(comments.data ?? [], c => c.file == cur.file) : []"
+  gaps: "cur ? filter(drift, d => d.table == cur.name) : []"
+on:
+  load: |
+    call db_schema -> schema
+    call studio_comments -> comments
+  live: |
+    when event.topic != 'comments': call db_schema -> schema
+    when event.topic != 'comments' && cur && view == 'Rows': call db_rows {table: cur.name, sort: look.sort || null, desc: look.desc, offset: look.offset, find: look.find || null} -> data
+    when event.topic != 'data': call studio_comments -> comments
+  find: set find = event.value
+  area: set area = event.value
+  view: |
+    set view = event.value
+    when view == 'Rows' && !sel && len(tables): set sel = {table: tables[0].name}
+    when view == 'Rows' && cur: call db_rows {table: cur.name, sort: look.sort || null, desc: look.desc, offset: look.offset, find: look.find || null} -> data
+  tab: |
+    set tab = event.value
+    when tab == 'Source' && cur: call studio_source {file: cur.file} -> source
+  pick(name, column): |
+    when sel.table != name: set look = {sort: '', desc: false, offset: 0, find: ''}
+    when sel.table != name: set data = {}
+    set sel = {table: name, column: column}
+    when view == 'Rows': call db_rows {table: name, sort: look.sort || null, desc: look.desc, offset: look.offset, find: look.find || null} -> data
+    when tab == 'Source': call studio_source {file: cur.file} -> source
+  column(name): |
+    set sel = {table: name, column: event.name}
+    when tab == 'Source': call studio_source {file: cur.file} -> source
+  show(name): |
+    set sel = {table: name}
+    set view = 'Diagram'
+    reveal find($tree, t => t.name == 'table-card' && t.props.table.name == name).id
+  sort: |
+    set look = {sort: event.column, desc: look.sort == event.column && !look.desc, offset: 0, find: look.find}
+    call db_rows {table: cur.name, sort: look.sort, desc: look.desc, offset: 0, find: look.find || null} -> data
+  search: |
+    set look = {sort: look.sort, desc: look.desc, offset: 0, find: event.value}
+    call db_rows {table: cur.name, sort: look.sort || null, desc: look.desc, offset: 0, find: look.find || null} -> data
+  turn(by): |
+    set look.offset = max(0, look.offset + by)
+    call db_rows {table: cur.name, sort: look.sort || null, desc: look.desc, offset: look.offset, find: look.find || null} -> data
+  cell: "set sel = {table: cur.name, column: event.column}"
+  sql: set sql = event.value
+  run: |
+    call db_query {sql: sql} -> answer
+    set recent = slice(uniq([sql] + recent), 0, 8)
+  keys: |
+    when event.key == 'Enter' && event.ctrl: call db_query {sql: sql} -> answer
+    when event.key == 'Enter' && event.ctrl: set recent = slice(uniq([sql] + recent), 0, 8)
+  again(q): |
+    set sql = q
+    call db_query {sql: q} -> answer
+  cite: |
+    set cites = cites + [{title: sel.column ? sel.table + '.' + sel.column : sel.table, text: (sel.column ? 'column `' + sel.table + '.' + sel.column + '`' : 'table `' + sel.table + '`') + ' in ' + cur.file + '\n    where:    /db, ' + spot + '\n    is:       ' + (col ? json(col) : cur.doc) + (len(gaps) ? '\n    drift:    ' + join(map(gaps, g => g.what), '; ') : '')}]
+    copy join(map(range(len(cites)), i => '[' + (i + 1) + '] ' + cites[i].text), '\n\n')
+  recopy: "copy join(map(range(len(cites)), i => '[' + (i + 1) + '] ' + cites[i].text), '\n\n')"
+  forget: set cites = []
+  copy: copy event.text
+  comment: "call studio_comment {file: cur.file, at: event.at, text: event.text} -> sent"
+  close: "call studio_close {id: event.id, file: cur.file} -> sent"
+  sent_done: call studio_comments -> comments
+  save: "call studio_save {file: event.file, text: event.text} -> saved"
+template: |
+  <div class="page">
+    <AppBar page="db" title="{plural(len(tables), 'table')}, {plural(sum(tables, t => t.rows), 'row')}{len(drift) ? ', ' + plural(len(drift), 'difference') + ' to the units' : ''}">
+      <CiteBar items={cites} @copy="recopy" @clear="forget"/>
+    </AppBar>
+    <div class="body">
+      <aside class="left">
+        <input class="find" type="search" placeholder="Find a table or a column" value={find} @input="find"/>
+        <TabBar tabs={['All'] + groups} value={area} @pick="area"/>
+        <div :for="g in areas" :key={g}>
+          <TreeRow label={g} tone="head"/>
+          <div :for="t in filter(in_group[g], t => find == '' || contains(t.name, lower(find)) || some(t.columns, c => contains(c.name, lower(find))))" :key="t.name">
+            <TreeRow label={t.name} icon="table" selected={sel.table == t.name && !sel.column} tone={some(t.issues, i => i.level == 'error') ? 'error' : len(t.issues) ? 'warn' : some(drift, d => d.table == t.name) ? 'warn' : 'plain'} note={str(t.rows)} @pick="show(t.name)"/>
+            <TreeRow :for="c in filter(t.columns, c => sel.table == t.name || (find != '' && contains(c.name, lower(find))))" :key="c.name" label={c.name} icon={c.pk ? 'key' : c.ref ? 'arrow-bend-up-right' : 'dot-outline'} depth={1} note={c.type} selected={sel.table == t.name && sel.column == c.name} @pick="pick(t.name, c.name)"/>
+          </div>
+        </div>
+      </aside>
+      <section class="mid">
+        <div class="bar"><TabBar tabs={['Diagram', 'Rows', 'SQL']} value={view} @pick="view"/>
+          <input :if="view == 'Rows' && cur" class="find narrow" type="search" placeholder="Find in {cur.name}" value={look.find} @input="search"/>
+          <span class="spacer"/>
+          <span :if="view == 'Rows' && data.data" class="where">{data.data.total ? look.offset + 1 : 0} to {look.offset + len(data.data.rows)} of {data.data.total}</span>
+          <button :if="view == 'Rows'" type="button" class="quiet" disabled={look.offset == 0} @click="turn(-50)">Before</button>
+          <button :if="view == 'Rows'" type="button" class="quiet" disabled={!data.data || look.offset + 50 >= data.data.total} @click="turn(50)">Next</button>
+          <button :if="view == 'SQL'" type="button" class="cite" @click="run"><i class="ph ph-play"/>Run</button>
+        </div>
+        <p :if="schema.ok == false" class="bad pad">{schema.data.detail}</p>
+        <div :if="view == 'Diagram'" class="canvas" :canvas>
+          <div class="board" style="width:{wide}px;height:{high}px">
+            <svg width={wide} height={high}><path :for="l in links" :key="l.from + l.column" class="{sel.table == l.from || sel.table == l.to ? 'on' : ''}" d="M {l.x} {l.y} C {l.x - 60} {l.y}, {l.end.x + 320} {l.end.y + 47}, {l.end.x + 262} {l.end.y + 47}"/></svg>
+            <h2 :for="i in range(len(areas))" :key="areas[i]" style="left:{lefts[i]}px">{areas[i]}</h2>
+            <div :for="t in cards" :key="t.name" class="at" style="left:{t.x}px;top:{t.y}px"><TableCard table={t} selected={sel.table == t.name} column={sel.column} gaps={len(filter(drift, d => d.table == t.name))} @pick="pick(t.name, null)" @column="column(t.name)"/></div>
+          </div>
+        </div>
+        <div :else :if="view == 'Rows'" class="rows">
+          <DataGrid :if="data.data.columns" columns={data.data.columns} rows={data.data.rows} sort={look.sort} desc={look.desc} @sort="sort" @cell="cell"/>
+          <p :else class="doc">Pick a table on the left.</p>
+        </div>
+        <div :else class="rows">
+          <textarea class="sql" spellcheck="false" rows="7" value={sql} @input="sql" @keydown="keys"></textarea>
+          <p class="where">Ctrl + Enter runs it. It can only read.</p>
+          <p :if="answer.ok == false" class="bad">{answer.data.detail} {answer.data.fix}</p>
+          <DataGrid :if="answer.ok" columns={answer.data.columns} rows={answer.data.rows} sortable={false}/>
+          <h5 :if="len(recent)">Recent</h5>
+          <button :for="q in recent" :key="q" type="button" class="again" @click="again(q)">{q}</button>
+        </div>
+      </section>
+      <aside class="right">
+        <div :if="!cur" class="part"><h4>Nothing is selected</h4><p class="doc">Click a table or a column. Then cite it, or comment on it.</p>
+          <h5>Database against units</h5>
+          <p :for="d, i in drift" :key="i" class="gap"><b>{d.table}</b> {d.what}<code :if="d.sql">{d.sql}</code></p>
+          <p :if="len(drift) == 0" class="doc">The database is what the units say.</p>
+        </div>
+        <div :else class="part">
+          <div class="who"><h4>{cur.name}{sel.column ? '.' + sel.column : ''}</h4><button type="button" class="cite" @click="cite"><i class="ph ph-quotes"/>Cite</button></div>
+          <p class="doc">{col ? col.doc : cur.doc}</p>
+          <TabBar tabs={['Schema', 'Source', 'Comments']} value={tab} @pick="tab"/>
+          <div :if="tab == 'Schema'" class="part">
+            <dl :if="col"><div :for="k in filter(keys(col), k => k != 'name' && k != 'doc')" :key="k"><dt>{k}</dt><dd>{type(col[k]) == 'list' ? join(col[k], ', ') : str(col[k])}</dd></div></dl>
+            <h5>Contract</h5>
+            <IssueList items={cur.issues}/>
+            <h5 :if="len(gaps)">Database against unit</h5>
+            <p :for="d, i in gaps" :key="i" class="gap">{d.what}<code :if="d.sql">{d.sql}</code></p>
+            <h5 :if="len(cur.used_by)">Used by</h5>
+            <p :if="len(cur.used_by)" class="where">{join(cur.used_by, ', ')}</p>
+            <CodeBlock title="What SQLite gets" text={cur.ddl} @copy="copy"/>
+          </div>
+          <div :else :if="tab == 'Source'" class="part"><SourceEditor :if="source.data.text" file={cur.file} text={source.data.text} error={saved.ok == false ? saved.data.detail : ''} @save="save"/></div>
+          <div :else class="part"><CommentBox items={notes} at={spot} @add="comment" @close="close"/></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+css: |
+  .page { height: 100%; display: flex; flex-direction: column; }
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr) 360px; }
+  .left, .right { background: var(--panel); min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+  .left { border-right: 1px solid var(--border); overflow: auto; }
+  .right { border-left: 1px solid var(--border); overflow: auto; padding: 14px; }
+  .find { width: 100%; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); font-size: 12.5px; flex: 0 0 auto; }
+  .part { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .who { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  h4 { margin: 0; font-size: 15px; word-break: break-word; }
+  h5 { margin: 8px 0 -4px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--gray-dim); }
+  .doc, .where { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .where { font: 11.5px/1.5 var(--mono); color: var(--gray-dim); word-break: break-word; }
+  .cite { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 7px; padding: 6px 12px; background: var(--accent); color: #0b0b14; font-weight: 700; font-size: 12.5px; cursor: pointer; }
+  .quiet { border: 1px solid var(--border); background: transparent; border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+  .quiet:disabled { opacity: .35; cursor: default; }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--panel); flex: 0 0 auto; }
+  .spacer { margin-left: auto; }
+  .bad { margin: 0; color: var(--pastel-red); font-size: 12.5px; }
+  @media (max-width: 1000px) { .body { grid-template-columns: 200px minmax(0, 1fr) 290px; } }
+  .mid { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .narrow { width: 220px; }
+  .canvas { flex: 1; min-height: 0; background-color: #0b0b0d; background-image: radial-gradient(#242428 1px, transparent 1px); background-size: 22px 22px; cursor: grab; }
+  .board { position: relative; margin: 36px; }
+  .board h2 { position: absolute; top: 0; margin: 0; font-size: 22px; font-weight: 700; }
+  .at { position: absolute; }
+  svg { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+  path { fill: none; stroke: #4a4a55; stroke-width: 1.5; }
+  path.on { stroke: var(--accent); stroke-width: 2; }
+  .rows { flex: 1; min-height: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+  .sql { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font: 12.5px/1.55 var(--mono); resize: vertical; flex: 0 0 auto; }
+  .sql:focus { outline: 1px solid var(--accent); }
+  .again { flex: 0 0 auto; text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 10px; font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .pad { padding: 12px; }
+  .gap { margin: 0; font-size: 12.5px; color: var(--pastel-amber); display: flex; flex-direction: column; gap: 4px; }
+  .gap code { font: 11px var(--mono); color: var(--gray-dim); word-break: break-word; }
+  dl { margin: 0; display: grid; gap: 5px; font-size: 12.5px; }
+  dl div { display: grid; grid-template-columns: 92px 1fr; gap: 8px; }
+  dt { color: var(--gray-dim); }
+  dd { margin: 0; font-family: var(--mono); font-size: 12px; word-break: break-word; }

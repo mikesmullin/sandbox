@@ -1,0 +1,45 @@
+component: comment-box
+group: Tool
+doc: The comments on one unit. They go to a file beside it, so they are part of the same pull request.
+width: 320px
+props:
+  items: {type: list, required: true, doc: "Each one is {id, at, text}."}
+  at: {type: str, required: true, doc: What a new comment is about.}
+emits:
+  add: "{at, text}"
+  close: "{id}"
+state:
+  draft: ""
+on:
+  type: set draft = event.value
+  add: |
+    when trim(draft) != '': emit add {at, text: trim(draft)}
+    set draft = ''
+  key: |
+    when event.key == 'Enter' && event.ctrl && trim(draft) != '': emit add {at, text: trim(draft)}
+    when event.key == 'Enter' && event.ctrl: set draft = ''
+  close(id): "emit close {id: id}"
+template: |
+  <div class="box">
+    <div :for="c in items" :key="c.id" class="one">
+      <span class="at">{c.at}</span>
+      <button type="button" class="done" title="Done: remove it" @click="close(c.id)"><i class="ph ph-check"/></button>
+      <p>{c.text}</p>
+    </div>
+    <textarea class="new" rows="2" placeholder="Comment on {at}" value={draft} @input="type" @keydown="key"></textarea>
+    <button type="button" class="add" disabled={trim(draft) == ''} @click="add">Comment</button>
+  </div>
+css: |
+  .box { display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+  .one { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 8px 10px; border: 1px solid var(--border); border-left: 2px solid var(--pastel-amber); border-radius: 6px; background: var(--bg); }
+  .at { font: 11px var(--mono); color: var(--pastel-amber); }
+  .done { border: 0; background: transparent; color: var(--gray-dim); cursor: pointer; padding: 0; }
+  .done:hover { color: var(--ok); }
+  p { margin: 0; grid-column: 1 / -1; white-space: pre-wrap; word-break: break-word; }
+  .new { width: 100%; resize: vertical; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font-size: 12.5px; }
+  .new:focus { outline: 1px solid var(--accent); }
+  .add { align-self: flex-end; border: 0; border-radius: 6px; padding: 5px 12px; background: var(--accent); color: #0b0b14; font-weight: 600; font-size: 12px; cursor: pointer; }
+  .add:disabled { opacity: .35; cursor: default; }
+states:
+  - {name: Empty, props: {items: [], at: columns.state}}
+  - {name: Some, props: {at: states.On, items: [{id: a, at: states.Off, text: The red is too loud for a switch that is only off.}, {id: b, at: props.glyph, text: Do we need this?}]}}

@@ -1,0 +1,564 @@
+namespace vein
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Component, Page }
+
+@derive(Copy, Eq, Show)
+pub enum Level { Error, Warning }
+
+@derive(Eq, Show)
+pub struct Issue { pub level: Level, pub at: str, pub why: str }
+
+pub struct Prop {
+    pub name: str
+    pub sym: u32
+    pub ty: str
+    pub default: Val
+    pub required: bool
+    pub options: Val
+}
+
+pub const NONE: u32 = 0xffff_ffff
+
+@derive(Copy, Eq)
+pub enum What { Set, Emit, Call, Copy, Go, Reveal, Mark, Query, Fit, Keep, Save, After, Title }
+
+pub struct Stmt {
+    pub what: What
+    pub guard: u32 = NONE
+    pub sym: u32 = NONE
+    pub path: Vec<u32> = []
+    pub name: str = ""
+    pub with: u32 = NONE
+}
+
+pub struct Handler { pub name: str, pub params: Vec<u32>, pub body: Vec<Stmt> }
+
+@derive(Copy, Eq)
+pub enum NodeKind { Elem, Comp, Dynamic, Text, Slot, Rich }
+
+pub struct Listen { pub event: str, pub handler: u32, pub args: Vec<u32> }
+
+pub struct TNode {
+    pub kind: NodeKind
+    pub tag: str = ""
+    pub attrs: Vec<(str, u32)> = []
+    pub on: Vec<Listen> = []
+    pub kids: Vec<u32> = []
+    pub cond: u32 = NONE
+    pub is_else: bool = false
+    pub each: u32 = NONE
+    pub each_sym: u32 = NONE
+    pub each_at: u32 = NONE
+    pub key: u32 = NONE
+    pub text: u32 = NONE
+    pub more: u32 = NONE
+    pub canvas: bool = false
+    pub svg: bool = false
+}
+
+pub struct Unit {
+    pub kind: Kind
+    pub name: str
+    pub json: Val
+    pub props: Vec<Prop> = []
+    pub state: Vec<(u32, u32)> = []
+    pub derive: Vec<(u32, u32)> = []
+    pub needs: Vec<Vec<u32>> = []
+    pub emits: Vec<str> = []
+    pub on: Vec<Handler> = []
+    pub nodes: Vec<TNode> = []
+    pub roots: Vec<u32> = []
+    pub css: str = ""
+    pub uses: Vec<str> = []
+    pub live: Vec<str> = []
+    pub timed: bool = false
+    pub issues: Vec<Issue> = []
+}
+
+pub struct Lib {
+    pub code: Code
+    pub units: Vec<Unit>
+    pub by_name: Map<str, u64>
+    pub event: u32
+    pub now: u32
+}
+
+pub fn Lib.new() -> Lib {
+    let code = Code.new()
+    let event = code.sym("event")
+    let now = code.sym("$$now")
+    Lib { code, units: [], by_name: Map.new(), event, now }
+}
+
+pub fn Lib.find(l: Lib, name: str) -> Option<u64> { l.by_name.lookup(name) }
+
+pub const PAGE_NAMES: [str; 3] = ["$$units", "$$tree", "$$route"]
+
+priv fn Unit.err(mut u: Unit, at: str, why: str) { u.issues.push(Issue { level: .Error, at: at.clone(), why: why.clone() }) }
+
+pub fn Unit.ok(u: Unit) -> bool { !u.issues.any({ i => i.level == .Error }) }
+
+pub fn unit_name(tag: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(tag) {
+        if b >= 'A' && b <= 'Z' {
+            if out.len() > 0 { out.push_byte('-') }
+            out.push_byte(b + 32)
+        } else { out.push_byte(b) }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn Lib.add(mut l: Lib, mut h: Heap, json: Val) {
+    let kind = if h.field(json, "page") is .Str { .. } { Kind.Page } else { Kind.Component }
+    let name = h.field_str(json, if kind == .Page { "page" } else { "component" })
+    let u = Unit { kind, name: name.clone(), json }
+    let first_ex = l.code.ex.len()
+
+    let props = h.field(json, "props")
+    for i in 0..props.len() {
+        let pname = h.text_of(h.key_at(props, i))
+        let p = h.val_at(props, i)
+        let ty = h.field_str(p, "type")
+        match ty {
+            "str" | "bool" | "num" | "list" | "obj" | "icon" | "enum" | "any" => {},
+            _ => u.err("props.$pname", "`$ty` is no type: use str, bool, num, enum, icon, list, obj or any"),
+        }
+        if ty == "enum" && h.field(p, "options").len() == 0 { u.err("props.$pname", "an enum needs `options`") }
+        let sym = l.code.sym(pname)
+        u.props.push(Prop { name: pname, sym, ty, default: h.field(p, "default"), required: h.truthy(h.field(p, "required")), options: h.field(p, "options") })
+    }
+
+    let state = h.field(json, "state")
+    for i in 0..state.len() {
+        let sname = h.text_of(h.key_at(state, i))
+        let v = h.val_at(state, i)
+        let text = h.text_of(v)
+        let ex = if text.starts_with("=") { l.expr(mut h, mut u, "state.$sname", text[1..].clone()) } else { l.code.push(Ex.Lit(v)) }
+        u.state.push((l.code.sym(sname), ex))
+    }
+    let derive = h.field(json, "derive")
+    for i in 0..derive.len() {
+        let dname = h.text_of(h.key_at(derive, i))
+        let text = h.text_of(h.val_at(derive, i))
+        let first = l.code.ex.len()
+        let ex = l.expr(mut h, mut u, "derive.$dname", text)
+        u.derive.push((l.code.sym(dname), ex))
+        let (bound, reads): (Vec<u32>, Vec<u32>) = ([], [])
+        if l.code.ex[first..l.code.ex.len()].any({ x => x is .Call { .. } || x is .ListOf { .. } || x is .ObjOf { .. } }) { l.code.free_in(ex, mut bound, mut reads) }
+        u.needs.push(reads)
+    }
+    let emits = h.field(json, "emits")
+    for i in 0..emits.len() { u.emits.push(h.text_of(if emits is .Obj { .. } { h.key_at(emits, i) } else { h.at(emits, i) })) }
+    let live = h.field(json, "live")
+    for i in 0..live.len() { u.live.push(h.text_of(h.at(live, i))) }
+
+    let on = h.field(json, "on")
+    for i in 0..on.len() {
+        let head = h.text_of(h.key_at(on, i))
+        let (hname, params) = signature(head)
+        let syms: Vec<u32> = [l.code.sym(p) for p in params]
+        let text = h.text_of(h.val_at(on, i))
+        let body = l.stmts(mut h, mut u, "on.$hname", text)
+        u.on.push(Handler { name: hname, params: syms, body })
+    }
+
+    let src = h.field_str(json, "template")
+    if src.trim().is_empty() { u.err("template", "a unit needs a template") }
+    let m = Markup { src: std.bytes.of_str(src), at: 0 }
+    let roots = l.markup(mut h, mut u, mut m, "", false)
+    u.roots = roots
+    u.css = scoped_css(name, h.field_str(json, "css"))
+    if u.kind == .Component && u.roots.len() != 1 { u.err("template", "a component has exactly one root element") }
+
+    for i in first_ex..l.code.ex.len() { if l.code.ex[i] is .Var { sym } && sym == l.now { u.timed = true } }
+    l.by_name.insert(name, l.units.len())
+    l.units.push(u)
+}
+
+priv fn signature(head: str) -> (str, Vec<str>) {
+    let open: u64 = head.find("(") ?? return (head.trim().clone(), [])
+    let close: u64 = head.find(")") ?? head.len()
+    let inner: str = head[open + 1..std.num.max(open + 1, close)].clone()
+    (head[0..open].trim().clone(), [p.trim().clone() for p in inner.split(",") if !p.trim().is_empty()])
+}
+
+priv fn Lib.expr(mut l: Lib, mut h: Heap, mut u: Unit, at: str, src: str) -> u32 {
+    try { l.code.read(mut h, src)? } catch {
+        BadCode { at: col, why } => { u.err(at, "$why, at ${col + 1} of `${src.trim()}`"); l.code.push(Ex.Lit(Val.Null)) },
+    }
+}
+
+priv fn Lib.words(mut l: Lib, mut h: Heap, mut u: Unit, at: str, src: str) -> u32 {
+    try { l.code.read_text(mut h, src)? } catch {
+        BadCode { why, .. } => { u.err(at, "$why, in `${src.trim()}`"); l.code.push(Ex.Lit(Val.Null)) },
+    }
+}
+
+priv fn Lib.stmts(mut l: Lib, mut h: Heap, mut u: Unit, at: str, src: str) -> Vec<Stmt> {
+    let out: Vec<Stmt> = []
+    for line in split_stmts(src) {
+        let s = Stmt { what: .Set }
+        let rest = line.trim().clone()
+        if rest.starts_with("when ") {
+            let colon = top_colon(rest)
+            if colon == 0 { u.err(at, "`when` needs a `:` before what it runs, in `$rest`"); continue }
+            s.guard = l.expr(mut h, mut u, at, rest[5..colon].clone())
+            rest = rest[colon + 1..].trim().clone()
+        }
+        let space: u64 = rest.find(" ") ?? rest.len()
+        let verb = rest[0..space].clone()
+        let tail = rest[space..].trim().clone()
+        match verb {
+            "set" => {
+                let eq = assign_at(tail)
+                if eq == 0 { u.err(at, "`set` is `set name = value`, in `$line`"); continue }
+                let place = tail[0..eq].trim().clone()
+                let parts = place.split(".")
+                s.sym = l.code.sym(parts[0])
+                for i in 1..parts.len() { let k = h.str(parts[i]); s.path.push(l.code.push(Ex.Lit(k))) }
+                s.with = l.expr(mut h, mut u, at, tail[eq + 1..].clone())
+            },
+            "emit" => {
+                s.what = .Emit
+                let sp: u64 = tail.find(" ") ?? tail.len()
+                s.name = tail[0..sp].clone()
+                let arg = tail[sp..].trim().clone()
+                if !arg.is_empty() { s.with = l.expr(mut h, mut u, at, arg) }
+            },
+            "call" => {
+                s.what = .Call
+                let arrow: u64 = tail.rfind("->") ?? tail.len()
+                if arrow == tail.len() { u.err(at, "`call` is `call operation {args} -> state`, in `$line`"); continue }
+                s.sym = l.code.sym(tail[arrow + 2..].trim())
+                let head = tail[0..arrow].trim().clone()
+                let picks = head.starts_with("(")
+                let sp: u64 = if picks { (head.find(")") ?? head.len() - 1) + 1 } else { head.find(" ") ?? head.len() }
+                if picks { s.path.push(l.expr(mut h, mut u, at, head[0..sp].clone())) } else { s.name = head[0..sp].clone() }
+                let arg = head[sp..].trim().clone()
+                if !arg.is_empty() { s.with = l.expr(mut h, mut u, at, arg) }
+            },
+            "after" => {
+                s.what = .After
+                let sp: u64 = tail.rfind(" ") ?? 0
+                if sp == 0 { u.err(at, "`after` is `after milliseconds handler`, in `$line`"); continue }
+                s.name = tail[sp + 1..].clone()
+                s.with = l.expr(mut h, mut u, at, tail[0..sp].clone())
+            },
+            "copy" | "go" | "reveal" | "mark" | "query" | "fit" | "keep" | "save" | "title" => {
+                s.what = match verb { "copy" => What.Copy, "go" => What.Go, "mark" => What.Mark, "query" => What.Query, "fit" => What.Fit, "keep" => What.Keep, "save" => What.Save, "title" => What.Title, _ => What.Reveal }
+                s.with = l.expr(mut h, mut u, at, tail)
+            },
+            _ => { u.err(at, "`$verb` is no statement: use set, emit, or in a page call, copy, go, query, title, keep, save, after, reveal, fit, mark"); continue },
+        }
+        out.push(s)
+    }
+    out
+}
+
+priv fn plain(c: u8, mut quote: u8, mut depth: i64) -> bool {
+    if quote != 0 { if c == quote { quote = 0 }; return false }
+    match c {
+        '\'' | '"' => quote = c,
+        '(' | '[' | '{' => depth += 1,
+        ')' | ']' | '}' => depth -= 1,
+        _ => return true,
+    }
+    false
+}
+
+priv fn split_stmts(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = src
+    let from: u64 = 0
+    let depth: i64 = 0
+    let quote: u8 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        if !plain(c, mut quote, mut depth) { continue }
+        if (c == ';' || c == '\n') && depth <= 0 { if !src[from..i].trim().is_empty() { out.push(src[from..i].trim().clone()) }; from = i + 1 }
+    }
+    if !src[from..].trim().is_empty() { out.push(src[from..].trim().clone()) }
+    out
+}
+
+priv fn top_colon(s: str) -> u64 {
+    let b: [u8] = s
+    let depth: i64 = 0
+    let asked: i64 = 0
+    let quote: u8 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        if !plain(c, mut quote, mut depth) { continue }
+        if depth == 0 && c == '?' && i + 1 < b.len() && b[i + 1] != '?' && (i == 0 || b[i - 1] != '?') { asked += 1 }
+        else if depth == 0 && c == ':' { if asked == 0 { return i }; asked -= 1 }
+    }
+    0
+}
+
+priv fn assign_at(s: str) -> u64 {
+    let b: [u8] = s
+    for i in 0..b.len() { if b[i] == '=' { return if i + 1 < b.len() && b[i + 1] == '=' { 0 } else { i } } }
+    0
+}
+
+priv struct Markup { src: Vec<u8>, at: u64 }
+
+priv fn Markup.peek(m: Markup, ahead: u64) -> u8 { if m.at + ahead < m.src.len() { m.src[m.at + ahead] } else { 0 } }
+priv fn Markup.cut(m: Markup, from: u64, to: u64) -> str { std.text.from_utf8_lossy(m.src[from..std.num.min(to, m.src.len())]) }
+priv fn Markup.skip(mut m: Markup) { while m.peek(0) == ' ' || m.peek(0) == '\n' || m.peek(0) == '\t' || m.peek(0) == '\r' { m.at += 1 } }
+priv fn Markup.starts(m: Markup, s: str) -> bool {
+    let b: [u8] = s
+    m.at + b.len() <= m.src.len() && same(m.src[m.at..m.at + b.len()], b)
+}
+
+priv fn Markup.hole(mut m: Markup) {
+    let depth: u64 = 0
+    let quote: u8 = 0
+    while m.at < m.src.len() {
+        let c = m.peek(0)
+        m.at += 1
+        if quote != 0 { if c == quote { quote = 0 } }
+        else if c == '\'' || c == '"' { quote = c }
+        else if c == '{' { depth += 1 }
+        else if c == '}' { depth -= 1; if depth == 0 { return } }
+    }
+}
+
+priv fn is_void(tag: str) -> bool {
+    match tag { "br" | "hr" | "img" | "input" | "source" | "wbr" | "col" => true, _ => false }
+}
+
+priv fn is_banned(tag: str) -> bool {
+    match tag { "script" | "style" | "iframe" | "object" | "embed" | "link" | "base" | "meta" | "form" => true, _ => false }
+}
+
+priv fn name_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':' || c == '@' || c == '.'
+}
+
+priv fn Lib.markup(mut l: Lib, mut h: Heap, mut u: Unit, mut m: Markup, close: str, svg: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    while m.at < m.src.len() {
+        if m.starts("<!--") {
+            while m.at < m.src.len() && !m.starts("-->") { m.at += 1 }
+            m.at += 3
+            continue
+        }
+        if m.starts("</") {
+            let from = m.at + 2
+            while m.at < m.src.len() && m.peek(0) != '>' { m.at += 1 }
+            let got = m.cut(from, m.at)
+            m.at += 1
+            if got.trim() != close { u.err("template", "`</${got.trim()}>` closes `<$close>`") }
+            return out
+        }
+        if m.peek(0) == '<' { out.push(l.element(mut h, mut u, mut m, svg)); continue }
+        let from = m.at
+        while m.at < m.src.len() && m.peek(0) != '<' { if m.peek(0) == '{' { m.hole() } else { m.at += 1 } }
+        let text = squeeze(m.cut(from, m.at))
+        if text.is_empty() { continue }
+        let ex = l.words(mut h, mut u, "template", text)
+        u.nodes.push(TNode { kind: .Text, text: ex })
+        out.push((u.nodes.len() - 1).to_u32())
+    }
+    if !close.is_empty() { u.err("template", "`<$close>` is never closed") }
+    out
+}
+
+priv fn squeeze(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let b: [u8] = s
+    let blank = true
+    for c in b { if !(c == ' ' || c == '\n' || c == '\t' || c == '\r') { blank = false } }
+    if blank { return if s.contains("\n") { "" } else { " " } }
+    let gap = false
+    let broke = false
+    let depth: u64 = 0
+    for c in b {
+        if depth == 0 && (c == ' ' || c == '\n' || c == '\t' || c == '\r') { gap = true; if c == '\n' { broke = true }; continue }
+        if gap && !(broke && out.len() == 0) { out.push_byte(' ') }
+        gap = false
+        broke = false
+        if c == '{' { depth += 1 } else if c == '}' && depth > 0 { depth -= 1 }
+        out.push_byte(c)
+    }
+    if gap && !broke { out.push_byte(' ') }
+    let t = std.bytes.Bytes.into_str_lossy(move out)
+    t.replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", "\u{a0}").replace("&middot;", "·").replace("&amp;", "&")
+}
+
+priv fn Lib.element(mut l: Lib, mut h: Heap, mut u: Unit, mut m: Markup, in_svg: bool) -> u32 {
+    m.at += 1
+    let from = m.at
+    while name_byte(m.peek(0)) { m.at += 1 }
+    let tag = m.cut(from, m.at)
+    let first: u8 = if tag.is_empty() { 0 } else { tag.byte(0) }
+    let svg = in_svg || tag == "svg"
+    let n = TNode { kind: .Elem, tag: tag.clone(), svg }
+    if first >= 'A' && first <= 'Z' {
+        n.kind = .Comp
+        n.tag = unit_name(tag)
+        if !u.uses.contains(n.tag) { u.uses.push(n.tag.clone()) }
+    } else if tag == "slot" { n.kind = .Slot }
+    else if tag == "component" { n.kind = .Dynamic }
+    else if tag == "rich" { n.kind = .Rich }
+    else if is_banned(tag) || tag.is_empty() { u.err("template", "`<$tag>` is not allowed in a unit") }
+
+    while m.at < m.src.len() {
+        m.skip()
+        if m.peek(0) == '/' && m.peek(1) == '>' {
+            m.at += 2
+            u.nodes.push(n)
+            return (u.nodes.len() - 1).to_u32()
+        }
+        if m.peek(0) == '>' { m.at += 1; break }
+        let a = m.at
+        while name_byte(m.peek(0)) { m.at += 1 }
+        let name = m.cut(a, m.at)
+        if name.is_empty() { u.err("template", "did not expect `${m.cut(m.at, m.at + 1)}` in `<$tag>`"); m.at += 1; continue }
+        let value: str = ""
+        let typed = false
+        let given = false
+        if m.peek(0) == '=' {
+            given = true
+            m.at += 1
+            if m.peek(0) == '{' {
+                let v = m.at
+                m.hole()
+                value = m.cut(v, m.at)
+                typed = true
+            } else if m.peek(0) == '"' {
+                m.at += 1
+                let v = m.at
+                let whole = name.starts_with(":") || name.starts_with("@")
+                while m.at < m.src.len() && m.peek(0) != '"' { if m.peek(0) == '{' && !whole { m.hole() } else { m.at += 1 } }
+                value = m.cut(v, m.at)
+                m.at += 1
+            } else { u.err("template", "`$name=` needs `\"..\"` or `{..}`") }
+        }
+        let bare: str = if typed { value[1..value.len() - 1].clone() } else { value.clone() }
+        let at = "template <$tag $name>"
+        if name.starts_with("@") {
+            let (hname, args) = l.handler_call(mut h, mut u, at, bare)
+            let which = u.on.find_index({ x => x.name == hname })
+            match which {
+                .Some(i) => n.on.push(Listen { event: name[1..].clone(), handler: i.to_u32(), args }),
+                .None => u.err(at, "there is no handler `$hname` in `on`"),
+            }
+            continue
+        }
+        match name {
+            ":if" => n.cond = l.expr(mut h, mut u, at, bare),
+            ":else" => n.is_else = true,
+            ":key" => n.key = l.expr(mut h, mut u, at, bare),
+            ":is" => n.text = l.expr(mut h, mut u, at, bare),
+            "of" if n.kind == .Rich => n.text = l.expr(mut h, mut u, at, bare),
+            ":props" => n.more = l.expr(mut h, mut u, at, bare),
+            ":canvas" => n.canvas = true,
+            ":for" => {
+                let sep: u64 = bare.find(" in ") ?? 0
+                if sep == 0 { u.err(at, "`:for` is `item in list` or `item, i in list`"); continue }
+                let head = bare[0..sep].clone()
+                let names = [x.trim().clone() for x in head.split(",")]
+                n.each_sym = l.code.sym(names[0])
+                if names.len() > 1 { n.each_at = l.code.sym(names[1]) }
+                n.each = l.expr(mut h, mut u, at, bare[sep + 4..].clone())
+            },
+            _ => {
+                if name.starts_with(":") { u.err(at, "`$name` is no directive"); continue }
+                if n.kind == .Elem && name.starts_with("on") { u.err(at, "write `@${name[2..]}` with a handler of `on`, not `$name`"); continue }
+                if n.kind == .Elem && name == "id" { u.err(at, "a component cannot have an `id`, because it can be on a page twice"); continue }
+                let ex = if !given { l.code.push(Ex.Lit(Val.Bool(true))) } else if typed { l.expr(mut h, mut u, at, bare) } else { l.words(mut h, mut u, at, value) }
+                n.attrs.push((name, ex))
+            },
+        }
+    }
+    if !is_void(tag) { n.kids = l.markup(mut h, mut u, mut m, tag, svg) }
+    u.nodes.push(n)
+    (u.nodes.len() - 1).to_u32()
+}
+
+priv fn Lib.handler_call(mut l: Lib, mut h: Heap, mut u: Unit, at: str, src: str) -> (str, Vec<u32>) {
+    let open: u64 = src.find("(") ?? return (src.trim().clone(), [])
+    let name = src[0..open].trim().clone()
+    let end: u64 = src.rfind(")") ?? src.len()
+    let list = l.expr(mut h, mut u, at, "[${src[open + 1..std.num.max(open + 1, end)]}]")
+    let out: Vec<u32> = []
+    if l.code.ex[list.to_u64()] is .ListOf { off, len } { for i in 0..len.to_u64() { out.push(l.code.args[off.to_u64() + i]) } }
+    (name, out)
+}
+
+pub fn scoped_css(name: str, css: str) -> str {
+    let out = std.bytes.Bytes.new()
+    scope_block("s-$name", css, mut out)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn block_end(b: [u8], open: u64) -> u64 {
+    let depth: u64 = 0
+    for i in open..b.len() {
+        if b[i] == '{' { depth += 1 } else if b[i] == '}' { depth -= 1; if depth == 0 { return i } }
+    }
+    b.len()
+}
+
+priv fn scope_block(class: str, css: str, mut out: std.bytes.Bytes) {
+    let b: [u8] = css
+    let i: u64 = 0
+    while i < b.len() {
+        let open = i
+        while open < b.len() && b[open] != '{' { open += 1 }
+        if open >= b.len() { return }
+        let head = css[i..open].trim().clone()
+        let end = block_end(b, open)
+        let body = css[open + 1..end].clone()
+        if head.starts_with("@media") || head.starts_with("@container") || head.starts_with("@supports") {
+            out.push_str("$head {\n")
+            scope_block(class, body, mut out)
+            out.push_str("}\n")
+        } else if head.starts_with("@") {
+            out.push_str("$head {$body}\n")
+        } else {
+            let first = true
+            for one in split_selectors(head) {
+                if !first { out.push_str(", ") }
+                first = false
+                out.push_str(scope_selector(class, one.trim()))
+            }
+            out.push_str(" {$body}\n")
+        }
+        i = end + 1
+    }
+}
+
+priv fn split_selectors(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = s
+    let depth: u64 = 0
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '(' || b[i] == '[' { depth += 1 } else if (b[i] == ')' || b[i] == ']') && depth > 0 { depth -= 1 }
+        else if b[i] == ',' && depth == 0 { out.push(s[from..i].clone()); from = i + 1 }
+    }
+    out.push(s[from..].clone())
+    out
+}
+
+priv fn scope_selector(class: str, s: str) -> str {
+    let b: [u8] = s
+    let start: u64 = 0
+    let depth: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '(' || b[i] == '[' { depth += 1 } else if (b[i] == ')' || b[i] == ']') && depth > 0 { depth -= 1 }
+        else if depth == 0 && (b[i] == ' ' || b[i] == '>' || b[i] == '+' || b[i] == '~') { start = i + 1 }
+    }
+    let at = s.len()
+    depth = 0
+    for i in start..b.len() {
+        if b[i] == ':' && depth == 0 { at = i; break }
+        if b[i] == '(' || b[i] == '[' { depth += 1 } else if (b[i] == ')' || b[i] == ']') && depth > 0 { depth -= 1 }
+    }
+    "${s[0..at]}.$class${s[at..]}"
+}

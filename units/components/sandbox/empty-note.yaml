@@ -1,0 +1,18 @@
+component: empty-note
+group: Sandboxes
+doc: Says why there is nothing to see, and what to do about it.
+width: 420px
+props:
+  icon: {type: icon, default: cube}
+  title: {type: str, required: true}
+  text: {type: str}
+template: |
+  <div class="en"><i class="ph ph-{icon}"/><h2>{title}</h2><p :if="text">{text}</p><slot/></div>
+css: |
+  .en { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 80px 20px; text-align: center; color: var(--gray-dim); }
+  .en .ph { font-size: 30px; }
+  h2 { margin: 6px 0 0; color: var(--text); font-size: 15px; font-weight: 600; }
+  p { margin: 0; max-width: 46ch; font-size: 13px; line-height: 1.5; }
+states:
+  - {name: With text, props: {title: No sandbox yet, text: Make one to see it here.}}
+  - {name: Title only, props: {title: Nothing here, icon: tray}}

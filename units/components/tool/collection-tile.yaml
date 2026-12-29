@@ -1,0 +1,35 @@
+component: collection-tile
+group: Tool
+doc: A collection of components on the wall of the storybook. What it wraps is its picture, which is only to look at.
+width: 300px
+props:
+  title: {type: str, required: true}
+  doc: {type: str}
+  icon: {type: icon, default: squares-four}
+  note: {type: str, doc: How much is in it.}
+  href: {type: str, required: true, doc: Where a click goes. The whole tile is the link.}
+  bad: {type: str, doc: What is wrong with it. Without a mistake it is empty.}
+template: |
+  <article class="ct">
+    <div class="ct-pic" inert="" aria-hidden="true"><slot/></div>
+    <div class="ct-text">
+      <h3><i class="ph ph-{icon}"/><a href={href}>{title}</a></h3>
+      <p>{doc}</p>
+      <span class="ct-note">{note}<b :if="bad">{bad}</b></span>
+    </div>
+  </article>
+css: |
+  .ct { position: relative; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); overflow: hidden; height: 100%; }
+  .ct:hover { border-color: var(--accent); }
+  .ct-pic { flex: 0 0 168px; overflow: hidden; background-color: #0b0b0d; background-image: radial-gradient(#242428 1px, transparent 1px); background-size: 16px 16px; border-bottom: 1px solid var(--line); pointer-events: none; display: flex; align-items: flex-start; padding: 10px; }  .ct-text { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  h3 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  h3 .ph { color: var(--accent-soft); font-size: 16px; }
+  a { color: var(--text); text-decoration: none; }
+  a::after { content: ""; position: absolute; inset: 0; border-radius: 12px; }
+  a:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
+  p { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+  .ct-note { margin-top: auto; padding-top: 4px; font-size: 11.5px; color: var(--gray-dim); display: flex; gap: 8px; }
+  .ct-note b { color: var(--pastel-red); font-weight: 600; }
+states:
+  - {name: Plain, props: {title: Task board, icon: kanban, doc: "Tasks by column, and one task with what worked on it.", note: "7 components, 24 states", href: "/storybook?collection=board"}}
+  - {name: With a mistake, props: {title: Jobs, icon: stack, doc: "Scripts in stages.", note: "12 components, 57 states", href: "/storybook?collection=jobs", bad: 1 error}}

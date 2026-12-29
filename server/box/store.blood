@@ -1,0 +1,146 @@
+namespace sbox.box
+
+pub struct Repo { url: str, git_ref: Option<str> = .None, cloned: bool = false, path: Option<str> = .None, error: Option<str> = .None }
+
+pub struct Volume { bind: bool, name: str, path: str, mount: str, mode: str, created: bool = false }
+
+pub struct Transition { state: str, at: str }
+
+pub struct Record {
+    id: str
+    state: str
+    mcp_port: u16
+    quic_port: u16
+    exec_port: u16
+    repos: Vec<Repo>
+    volumes: Vec<Volume>
+    created_at: str
+    image: str
+    kind: Kind
+    cpus: u64
+    memory: str
+    network: bool
+    devices: Vec<str>
+    transitions: Vec<Transition>
+    updated_at: str
+    error: std.json.Value
+    backref: Option<std.json.Value>
+}
+
+pub struct Store {
+    records: Map<str, Record>
+    in_flight: Vec<str>
+    aborted: Vec<str>
+    known_good: Map<str, u64>
+    active: Option<str>
+}
+
+pub fn transitions_json(r: Record) -> std.json.Value { ja([jo([("state", js(t.state)), ("at", js(t.at))]) for t in r.transitions]) }
+
+pub fn backref_for(app: App, id: str) -> Option<std.json.Value> {
+    app.store.with { st => match st.records.get_view(id) { .Some(r) => r.backref.clone(), .None => .None } }
+}
+
+pub fn volume_args(volumes: Vec<Volume>) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in volumes {
+        if v.bind { out.push("--mount"); out.push("type=bind,source=${v.path},target=${v.mount}${if v.mode == "ro" { ",readonly" } else { "" }}") }
+        else { out.push("-v"); out.push("${v.name}:${v.mount}:${v.mode}") }
+    }
+    out
+}
+
+pub fn volume_json(v: Volume, deleted: bool) -> std.json.Value {
+    jo([
+        ("type", js(if v.bind { "bind" } else { "volume" })), if v.bind { ("path", js(v.path)) } else { ("name", js(v.name)) },
+        ("mount", js(v.mount)), ("mode", js(v.mode)), if deleted { ("persisted", jb(true)) } else { ("created", jb(v.created && !v.bind)) },
+    ])
+}
+
+pub fn database_file(s: Settings) -> str { s.var("SBOX_DB") ?? "${s.root}/data/sbox.db" }
+
+fn t(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+fn n(x: u64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(x.to_i64()) }
+fn yes(b: bool) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(if b { 1 } else { 0 }) }
+fn maybe(v: Option<str>) -> bsqlite.OwnedVal { match v { .Some(s) => t(s), .None => bsqlite.OwnedVal.Null } }
+fn doc_or_null(v: std.json.Value) -> bsqlite.OwnedVal { if v.is_null() { bsqlite.OwnedVal.Null } else { t(v.encode()) } }
+
+fn delete_step(id: str) -> sbox.Step { sbox.Step { sql: "DELETE FROM sandboxes WHERE id = ?", params: [t(id)] } }
+
+fn record_steps(r: Record, active: bool) -> Vec<sbox.Step> {
+    let out: Vec<sbox.Step> = [delete_step(r.id)]
+    out.push(sbox.Step {
+        sql: "INSERT INTO sandboxes (id, state, kind, image, mcp_port, quic_port, exec_port, cpus, memory, network, devices, error, backref, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        params: [
+            t(r.id), t(r.state), t(r.kind.name()), t(r.image), n(r.mcp_port.to_u64()), n(r.quic_port.to_u64()), n(r.exec_port.to_u64()), n(r.cpus), t(r.memory), yes(r.network),
+            t(strs(r.devices).encode()), doc_or_null(r.error), match r.backref { .Some(b) => t(b.encode()), .None => bsqlite.OwnedVal.Null }, yes(active), t(r.created_at), t(r.updated_at),
+        ]
+    })
+    for i in 0..r.repos.len() {
+        let x = r.repos[i]
+        out.push(sbox.Step { sql: "INSERT INTO repos (sandbox_id, position, url, git_ref, cloned, path, error) VALUES (?, ?, ?, ?, ?, ?, ?)", params: [t(r.id), n(i), t(x.url), maybe(x.git_ref), yes(x.cloned), maybe(x.path), maybe(x.error)] })
+    }
+    for i in 0..r.volumes.len() {
+        let x = r.volumes[i]
+        out.push(sbox.Step { sql: "INSERT INTO volumes (sandbox_id, position, type, name, path, mount, mode, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", params: [t(r.id), n(i), t(if x.bind { "bind" } else { "volume" }), t(x.name), t(x.path), t(x.mount), t(x.mode), yes(x.created)] })
+    }
+    for i in 0..r.transitions.len() {
+        let x = r.transitions[i]
+        out.push(sbox.Step { sql: "INSERT INTO transitions (sandbox_id, position, state, at) VALUES (?, ?, ?, ?)", params: [t(r.id), n(i), t(x.state), t(x.at)] })
+    }
+    out
+}
+
+fn keep(steps: Vec<sbox.Step>, what: str) needs { sbox.Data, std.sys.Stdio } {
+    if (try sbox.Data.write(steps)) is .Err(e) { std.sys.Stdio.eprintln("[orchestration] could not save $what: ${e.why()}") }
+}
+
+pub fn Store.save(st: Store, id: str) needs { sbox.Data, std.sys.Stdio } {
+    let active = (st.active ?? "") == id
+    match st.records.get_view(id) { .Some(r) => keep(record_steps(r, active), id), .None => keep([delete_step(id)], id) }
+}
+
+pub fn Store.save_active(st: Store) needs { sbox.Data, std.sys.Stdio } {
+    let steps: Vec<sbox.Step> = [sbox.Step { sql: "UPDATE sandboxes SET active = 0 WHERE active = 1" }]
+    if st.active is .Some(id) { steps.push(sbox.Step { sql: "UPDATE sandboxes SET active = 1 WHERE id = ?", params: [t(id)] }) }
+    keep(steps, "the active sandbox")
+}
+
+fn whole(v: bsqlite.OwnedVal) -> u64 { match v { .Int(i) => if i > 0 { i.to_u64() } else { 0 }, _ => 0 } }
+fn text_or_none(v: bsqlite.OwnedVal) -> Option<str> { match v { .Null => .None, _ => .Some(sbox.cell(v)) } }
+fn json_or_none(v: bsqlite.OwnedVal) -> Option<std.json.Value> {
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(sbox.cell(v))
+    parsed
+}
+
+fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+fn table_rows(sql: str) -> Vec<Vec<bsqlite.OwnedVal>> needs { sbox.Data, std.sys.Stdio } {
+    let got = sbox.Data.read(sql, []) catch { e => { std.sys.Stdio.eprintln("[orchestration] could not read the records: ${e.why()}"); return [] } }
+    got.items.clone()
+}
+
+pub fn load_store() -> Store needs { sbox.Data, std.sys.Stdio } {
+    let st = Store { records: Map.new(), in_flight: [], aborted: [], known_good: Map.new(), active: .None }
+    let repos = table_rows("SELECT sandbox_id, url, git_ref, cloned, path, error FROM repos ORDER BY sandbox_id, position")
+    let volumes = table_rows("SELECT sandbox_id, type, name, path, mount, mode, created FROM volumes ORDER BY sandbox_id, position")
+    let moves = table_rows("SELECT sandbox_id, state, at FROM transitions ORDER BY sandbox_id, position")
+    for r in table_rows("SELECT id, state, kind, image, mcp_port, quic_port, exec_port, cpus, memory, network, devices, error, backref, active, created_at, updated_at FROM sandboxes") {
+        let id = sbox.cell(r[0])
+        let devices = json_or_none(r[10]) ?? ja([])
+        st.records.put(id.clone(), Record {
+            id: id.clone(), state: sbox.cell(r[1]), kind: if sbox.cell(r[2]) == "headless" { .Headless } else { .Headed }, image: sbox.cell(r[3]),
+            mcp_port: whole(r[4]).to_u16(), quic_port: whole(r[5]).to_u16(), exec_port: whole(r[6]).to_u16(), cpus: whole(r[7]), memory: sbox.cell(r[8]), network: whole(r[9]) == 1,
+            devices: [d.as_str() ?? "" for d in items_of(devices)], error: json_or_none(r[11]) ?? .Null, backref: json_or_none(r[12]), created_at: sbox.cell(r[14]), updated_at: sbox.cell(r[15]),
+            repos: [Repo { url: sbox.cell(x[1]), git_ref: text_or_none(x[2]), cloned: whole(x[3]) == 1, path: text_or_none(x[4]), error: text_or_none(x[5]) } for x in repos if sbox.cell(x[0]) == id],
+            volumes: [Volume { bind: sbox.cell(x[1]) == "bind", name: sbox.cell(x[2]), path: sbox.cell(x[3]), mount: sbox.cell(x[4]), mode: sbox.cell(x[5]), created: whole(x[6]) == 1 } for x in volumes if sbox.cell(x[0]) == id],
+            transitions: [Transition { state: sbox.cell(x[1]), at: sbox.cell(x[2]) } for x in moves if sbox.cell(x[0]) == id],
+        })
+        if whole(r[13]) == 1 { st.active = .Some(id) }
+    }
+    st
+}

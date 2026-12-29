@@ -1,0 +1,9 @@
+table: transitions
+group: Sandboxes
+doc: One change of the state of a sandbox. The last 50 are kept.
+key: [sandbox_id, position]
+columns:
+  sandbox_id: {type: text, not_null: true, ref: sandboxes.id, on_delete: cascade, doc: The sandbox.}
+  position: {type: int, not_null: true, doc: 0 is the oldest one that is kept.}
+  state: {type: text, not_null: true, doc: The state from then on.}
+  at: {type: time, not_null: true, doc: When it changed.}
