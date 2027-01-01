@@ -2,6 +2,7 @@ namespace sbox.box
 
 const TICKET_MS: u64 = 30_000
 const FIRST_FRAME_MS: u64 = 5_000
+const LAST_MS: u64 = 3_600_000
 const MAX_FRAME: u64 = 8_388_608
 const MAX_INPUT: u64 = 65_536
 const MAX_TEXT: u64 = 10_000
@@ -18,18 +19,19 @@ pub enum Size { Thumb, Full }
 
 pub struct FeedJob { id: str, size: Size, gen: u64 }
 pub struct Feed { key: str, gen: u64, seq: u64, jpeg: Vec<u8>, used: u64 }
+pub struct Last { jpeg: Vec<u8>, at: u64 }
 pub struct Ticket { id: str, expires: u64 }
 pub struct Watcher { key: str, id: u64, waker: std.sys.Waker }
-pub struct Screens { feeds: Vec<Feed>, tickets: Map<str, Ticket>, watchers: Vec<Watcher>, next: u64 }
+pub struct Screens { feeds: Vec<Feed>, tickets: Map<str, Ticket>, watchers: Vec<Watcher>, next: u64, last: Map<str, Last> }
 
 enum Seen { Gone, Same, Fresh { seq: u64, jpeg: Vec<u8> } }
 enum Part { Need, Bad, Whole { jpeg: Vec<u8> } }
 enum Frame { Need, Bad, Whole { op: u8, fin: bool, data: Vec<u8> } }
 
-pub fn Screens.new() -> Screens { Screens { feeds: [], tickets: Map.new(), watchers: [], next: 1 } }
+pub fn Screens.new() -> Screens { Screens { feeds: [], tickets: Map.new(), watchers: [], next: 1, last: Map.new() } }
 
 pub fn Screens.close(move s: Screens) {
-    let Screens { feeds: _, tickets: _, watchers, next: _ } = move s
+    let Screens { feeds: _, tickets: _, watchers, next: _, last: _ } = move s
     for w in move watchers { let Watcher { key: _, id: _, waker } = move w; std.sys.Waker.release(move waker) }
 }
 
@@ -65,10 +67,11 @@ fn running_feed(app: App, key: str) -> Option<u64> needs { Sys } {
 
 fn watch_screen(app: App, id: str, size: Size) -> u64 needs { Sys } fails { Fault } {
     let key = feed_key(id, size)
+    let now = now_ms()
+    app.screens.with { s => s.last.retain { _, l => now - l.at < LAST_MS } }
     if running_feed(app, key) is .Some(gen) { return gen }
     require_desktop(app, id)?
     if running_feed(app, key) is .Some(gen) { return gen }
-    let now = now_ms()
     let (gen, fresh) = app.screens.with { s =>
         match s.at(key) {
             .Some(i) => (s.feeds[i].gen, false)
@@ -97,6 +100,10 @@ fn look(app: App, key: str, gen: u64, after: u64) -> Seen {
     }
 }
 
+fn last_picture(app: App, key: str) -> Option<Vec<u8>> {
+    app.screens.with { s => match s.last.get_view(key) { .Some(l) => .Some(l.jpeg.clone()), .None => .None } }
+}
+
 fn wake_watchers(app: App, key: str) {
     let wakers: Vec<std.sys.Waker> = app.screens.with { s =>
         let out: Vec<std.sys.Waker> = []
@@ -106,9 +113,15 @@ fn wake_watchers(app: App, key: str) {
     for w in move wakers { w.wake(); std.sys.Waker.release(move w) }
 }
 
-fn publish(app: App, key: str, gen: u64, jpeg: Vec<u8>) {
+fn publish(app: App, key: str, gen: u64, jpeg: Vec<u8>) needs { Sys } {
     app.screens.with { s =>
-        if s.at(key) is .Some(i) { if s.feeds[i].gen == gen { s.feeds[i].seq += 1; s.feeds[i].jpeg = jpeg.clone() } }
+        if s.at(key) is .Some(i) {
+            if s.feeds[i].gen == gen {
+                s.feeds[i].seq += 1
+                s.feeds[i].jpeg = jpeg.clone()
+                let _ = s.last.put(key.clone(), Last { jpeg: jpeg.clone(), at: now_ms() })
+            }
+        }
     }
     wake_watchers(app, key)
 }
@@ -224,17 +237,23 @@ pub fn thumbnail(app: App, id: str, req: Request) -> Response needs { Sys } {
     let until = now_ms() + FIRST_FRAME_MS
     while true {
         match look(app, key, gen, 0) {
-            .Fresh { seq: _, jpeg } => {
-                let tag = "\"${std.text.to_hex(tag_bytes(jpeg))}-${jpeg.len()}\""
-                let same = (req.header("if-none-match") ?? "") == tag
-                let res = Response { status: if same { 304 } else { 200 }, content_type: "image/jpeg", body: if same { [] } else { jpeg.clone() } }
-                return res.with("etag", tag).with("cache-control", "no-cache")
-            }
+            .Fresh { seq: _, jpeg } => return jpeg_response(req, jpeg)
             .Gone => break
-            .Same => { if now_ms() >= until { break }; pause(15) }
+            .Same => {
+                if last_picture(app, key) is .Some(jpeg) { return jpeg_response(req, jpeg) }
+                if now_ms() >= until { break }
+                pause(15)
+            }
         }
     }
     refuse(503, "no picture from $id")
+}
+
+fn jpeg_response(req: Request, jpeg: Vec<u8>) -> Response {
+    let tag = "\"${std.text.to_hex(tag_bytes(jpeg))}-${jpeg.len()}\""
+    let same = (req.header("if-none-match") ?? "") == tag
+    let res = Response { status: if same { 304 } else { 200 }, content_type: "image/jpeg", body: if same { [] } else { jpeg.clone() } }
+    res.with("etag", tag).with("cache-control", "no-cache")
 }
 
 fn tag_bytes(jpeg: Vec<u8>) -> Vec<u8> {
@@ -333,6 +352,7 @@ pub fn screen_session(app: App, mut p: std.sys.Poller, mut c: End, id: str) need
 }
 
 fn stream_screen(app: App, mut p: std.sys.Poller, mut c: End, mut hands: Hands, key: str, gen: u64) -> Vec<u8> needs { Sys } {
+    if look(app, key, gen, 0) is .Same { if last_picture(app, key) is .Some(jpeg) { put_frame(mut c.tx, 2, jpeg) } }
     let sent: u64 = 0
     let free = true
     let message: Vec<u8> = []
